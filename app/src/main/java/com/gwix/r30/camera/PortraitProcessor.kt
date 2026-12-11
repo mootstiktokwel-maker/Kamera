@@ -12,7 +12,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.SegmentationMask
-import com.google.mlkit.vision.segmentation.SelfieSegmenterOptions
+import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import java.io.ByteArrayInputStream
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
@@ -112,7 +112,7 @@ object PortraitProcessor {
         val small = Bitmap.createScaledBitmap(source, smallWidth, smallHeight, true)
         var pixels = IntArray(smallWidth * smallHeight)
         small.getPixels(pixels, 0, smallWidth, 0, 0, smallWidth, smallHeight)
-        small.recycle()
+        if (small !== source) small.recycle()
         repeat(3) { pixels = boxBlur(pixels, smallWidth, smallHeight, 10) }
         val blurredSmall = Bitmap.createBitmap(smallWidth, smallHeight, Bitmap.Config.ARGB_8888)
         blurredSmall.setPixels(pixels, 0, smallWidth, 0, 0, smallWidth, smallHeight)
