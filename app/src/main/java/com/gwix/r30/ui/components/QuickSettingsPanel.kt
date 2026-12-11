@@ -12,12 +12,14 @@ import com.gwix.r30.model.CameraConfig
 fun QuickSettingsPanel(c: CameraConfig, flash: Boolean, onChange: (CameraConfig) -> Unit, onMore: () -> Unit, onConfig: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().padding(8.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val lightOptions = if (flash) listOf("Off", "Night", "Flash") else listOf("Off", "Night")
-            RowSetting("More light", when (c.lightMode) { "Flash" -> "Flash"; "Night" -> "Night Sight Auto"; else -> "Off" }, lightOptions) {
+            val lightOptions = if (flash) listOf("Off", "Flash") else listOf("Off")
+            RowSetting("More light", if (c.lightMode.equals("Flash", true)) "Flash" else "Off", lightOptions) {
                 onChange(c.copy(lightMode = it, flash = it == "Flash"))
             }
-            RowSetting("HDR+", c.hdr, listOf("off", "on", "enhanced"), enabled = false) {}
-            Text("HDR+ belum didukung oleh jalur kamera aktif pada versi ini.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            RowSetting("HDR+", c.hdr, listOf("off", "on", "enhanced")) {
+                onChange(c.copy(hdr = it))
+            }
+            Text("HDR menggunakan mode bawaan kamera jika perangkat mendukung. Ini bukan algoritma Google HDR+.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             RowSetting("Timer", c.timer, listOf("off", "3", "10")) { onChange(c.copy(timer = it)) }
             RowSetting("Ratio", c.ratio, listOf("4:3", "16:9", "full")) { onChange(c.copy(ratio = it)) }
             Text("Rasio preview berubah; rasio file foto masih mengikuti output CameraX.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
