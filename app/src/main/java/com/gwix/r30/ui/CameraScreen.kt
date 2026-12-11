@@ -3,6 +3,8 @@ package com.gwix.r30.ui
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -22,6 +24,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     var panel by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
+    var recording by remember { mutableStateOf(false) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(camera, owner) { camera.controller.bindToLifecycle(owner) }
     LaunchedEffect(config.lightMode) { camera.setLightMode(config.lightMode) }
@@ -31,16 +34,30 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
             PreviewView(ctx).apply {
                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                 controller = camera.controller
-                scaleType = if (config.ratio == "full") PreviewView.ScaleType.FILL_CENTER else PreviewView.ScaleType.FIT_CENTER
+                scaleType = when (config.ratio) {
+                    "16:9", "full" -> PreviewView.ScaleType.FILL_CENTER
+                    else -> PreviewView.ScaleType.FIT_CENTER
+                }
             }
         }, update = { view ->
-            view.scaleType = if (config.ratio == "full") PreviewView.ScaleType.FILL_CENTER else PreviewView.ScaleType.FIT_CENTER
+            view.scaleType = when (config.ratio) {
+                "16:9", "full" -> PreviewView.ScaleType.FILL_CENTER
+                else -> PreviewView.ScaleType.FIT_CENTER
+            }
         }, modifier = Modifier.fillMaxSize())
+
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
             Column {
-                TopBarComponent { panel = !panel }
+                TopBarComponent(
+                    night = mode == "night",
+                    onNightToggle = {
+                        mode = if (mode == "night") "camera" else "night"
+                        toast(if (mode == "night") "Night Sight dipilih; capture saat ini masih memakai exposure standar." else "Night Sight nonaktif")
+                    },
+                    onSettings = { panel = !panel }
+                )
                 if (panel) QuickSettingsPanel(config, flash, onConfig,
-                    { toast("Night Sight otomatis memakai flash mode AUTO; pemrosesan Night Sight lanjutan belum tersedia.") },
+                    { toast("Pengaturan lanjutan belum tersedia.") },
                     { sheet = true })
             }
             Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
@@ -52,29 +69,44 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     if (actual != requested) toast("Zoom dibatasi kemampuan kamera: ${actual}x")
                 }
                 if (countdown > 0) {
-                    androidx.compose.material3.Text("$countdown", color = Color.White, style = androidx.compose.material3.MaterialTheme.typography.displayLarge)
+                    Text("$countdown", color = Color.White, style = MaterialTheme.typography.displayLarge)
                 }
                 ShutterControls(mode == "night", {
-                    if (countdown > 0) return@ShutterControls
-                    val seconds = config.timer.toIntOrNull() ?: 0
-                    if (seconds == 0) capture() else {
-                        countdown = seconds
+                    if (mode == "video") {
+                        recording = camera.toggleVideo(toast)
+                    } else {
+                        if (countdown > 0) return@ShutterControls
+                        val seconds = config.timer.toIntOrNull() ?: 0
+                        if (seconds == 0) capture() else countdown = seconds
                     }
                 }, {
+                    if (recording) {
+                        recording = camera.toggleVideo(toast)
+                    }
                     camera.switchCamera()
                     zoom = 1f
                     toast("Kamera diganti")
                 }, {
-                    toast("Galeri: buka foto dari aplikasi Galeri, thumbnail belum tersedia.")
+                    toast("Thumbnail belum tersedia. Foto tersimpan di Galeri > Pictures/GwixR30.")
                 })
                 ModeSelector(mode) {
                     when (it) {
-                        "camera", "night" -> { mode = it; if (it == "night") toast("Night Sight lanjutan belum tersedia; memakai capture standar.") }
-                        "portrait" -> toast("Portrait belum tersedia pada versi ini.")
-                        "video" -> toast("Video belum tersedia pada versi ini.")
+                        "camera", "night" -> {
+                            mode = it
+                            if (it == "night") toast("Night Sight dipilih; pemrosesan malam lanjutan belum tersedia.")
+                        }
+                        "portrait" -> {
+                            mode = "portrait"
+                            toast("Portrait blur belum didukung oleh jalur kamera aktif.")
+                        }
+                        "video" -> {
+                            mode = "video"
+                            toast("Mode video siap. Tekan shutter untuk mulai/berhenti merekam tanpa audio.")
+                        }
                         else -> toast("Mode tambahan belum tersedia.")
                     }
                 }
+                if (recording) Text("● MEREKAM", color = Color.Red)
             }
         }
         if (countdown > 0) {
