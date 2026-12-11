@@ -47,14 +47,6 @@ class CameraController(context: Context) {
         }
     }
 
-    fun setExposureCompensation(requestedIndex: Int) {
-        val info = controller.cameraInfo ?: return
-        val range = info.exposureState.exposureCompensationRange
-        val safeIndex = requestedIndex.coerceIn(range.lower, range.upper)
-        runCatching { controller.cameraControl?.setExposureCompensationIndex(safeIndex) }
-            .onFailure { Log.e("GwixCamera", "Exposure compensation failed", it) }
-    }
-
     fun setZoom(value: Float) {
         val state = controller.zoomState.value ?: return
         val safe = value.coerceIn(state.minZoomRatio, state.maxZoomRatio)
