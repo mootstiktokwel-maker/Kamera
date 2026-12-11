@@ -1,4 +1,5 @@
 package com.gwix.r30.ui.components
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -8,5 +9,31 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-@Composable fun TopBarComponent(onSettings:()->Unit){Row(Modifier.fillMaxWidth().padding(20.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Surface(shape=CircleShape,color=MaterialTheme.colorScheme.primary){Icon(Icons.Default.Nightlight,null,tint=MaterialTheme.colorScheme.onPrimary,modifier=Modifier.padding(9.dp).size(22.dp))};Text("⌄",style=MaterialTheme.typography.headlineMedium);IconButton(onClick=onSettings){Icon(Icons.Default.MoreHoriz,"Menu")}}}
+
+private val GwixBlue = Color(0xFF64D8FF)
+
+@Composable
+fun TopBarComponent(night: Boolean, onNightToggle: () -> Unit, onSettings: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(20.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onNightToggle) {
+            Surface(shape = CircleShape, color = if (night) GwixBlue.copy(alpha = 0.22f) else Color(0xFF20242A)) {
+                Icon(
+                    Icons.Default.Nightlight,
+                    contentDescription = if (night) "Nonaktifkan Night Sight" else "Aktifkan Night Sight",
+                    tint = GwixBlue,
+                    modifier = Modifier.padding(9.dp).size(22.dp)
+                )
+            }
+        }
+        Text("⌄", style = MaterialTheme.typography.headlineMedium, color = Color.White)
+        IconButton(onClick = onSettings) {
+            Icon(Icons.Default.MoreHoriz, contentDescription = "Menu pengaturan", tint = GwixBlue)
+        }
+    }
+}
