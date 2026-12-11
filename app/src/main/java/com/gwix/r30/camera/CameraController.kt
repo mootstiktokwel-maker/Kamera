@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
@@ -20,17 +21,25 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+enum class NightSightResult {
+    OEM_EXTENSION,
+    EXPOSURE_FALLBACK,
+    UNAVAILABLE
+}
+
 class CameraController(context: Context) {
     val controller = LifecycleCameraController(context).apply {
         setEnabledUseCases(LifecycleCameraController.IMAGE_CAPTURE or LifecycleCameraController.VIDEO_CAPTURE)
         imageCaptureMode = ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
         imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
     }
+
     private var front = false
     private val appContext = context.applicationContext
     private var recording: Recording? = null
     private var extensionsManager: ExtensionsManager? = null
     private var extensionsLoading = false
+    private var portraitExtensionActive = false
     private val extensionInitCallbacks = mutableListOf<(Boolean) -> Unit>()
 
     fun initializeExtensions(onReady: (Boolean) -> Unit) {
@@ -70,29 +79,76 @@ class CameraController(context: Context) {
         }, executor)
     }
 
+    private fun baseSelector(): CameraSelector =
+        if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+
     fun enableExtension(mode: Int): Boolean {
         val manager = extensionsManager ?: return false
-        val baseSelector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
         return try {
-            if (!manager.isExtensionAvailable(baseSelector, mode)) {
+            val selector = baseSelector()
+            if (!manager.isExtensionAvailable(selector, mode)) {
                 disableExtensions()
                 false
             } else {
-                val selector = manager.getExtensionEnabledCameraSelector(baseSelector, mode)
-                controller.cameraSelector = selector
+                val extensionSelector = manager.getExtensionEnabledCameraSelector(selector, mode)
+                controller.cameraSelector = extensionSelector
                 controller.imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
+                runCatching { controller.enableTorch(false) }
                 true
             }
         } catch (error: Exception) {
-            Log.e("GwixCamera", "Unable to enable camera extension mode $mode", error)
+            Log.e("GwixCamera", "Unable to enable camera extension mode " + mode, error)
             disableExtensions()
             false
         }
     }
 
+    fun enableNightSight(exposureIndex: Int): NightSightResult {
+        portraitExtensionActive = false
+        if (extensionsManager != null && enableExtension(ExtensionMode.NIGHT)) {
+            resetExposureCompensation()
+            return NightSightResult.OEM_EXTENSION
+        }
+
+        disableExtensions()
+        val info = controller.cameraInfo ?: return NightSightResult.UNAVAILABLE
+        val exposure = info.exposureState
+        val range = exposure.exposureCompensationRange
+        if (!exposure.isExposureCompensationSupported || range.upper <= 0) {
+            return NightSightResult.UNAVAILABLE
+        }
+        val control = controller.cameraControl ?: return NightSightResult.UNAVAILABLE
+        val target = exposureIndex.coerceIn(1, range.upper)
+        return try {
+            control.setExposureCompensationIndex(target)
+            NightSightResult.EXPOSURE_FALLBACK
+        } catch (error: Exception) {
+            Log.e("GwixCamera", "Night exposure fallback failed", error)
+            NightSightResult.UNAVAILABLE
+        }
+    }
+
+    fun disableNightSight() {
+        disableExtensions()
+        resetExposureCompensation()
+    }
+
+    private fun resetExposureCompensation() {
+        runCatching {
+            controller.cameraControl?.setExposureCompensationIndex(0)
+        }.onFailure { Log.w("GwixCamera", "Could not reset exposure compensation", it) }
+    }
+
+    fun enablePortraitMode(): Boolean {
+        val active = extensionsManager != null && enableExtension(ExtensionMode.BOKEH)
+        portraitExtensionActive = active
+        if (!active) disableExtensions()
+        return active
+    }
+
     fun disableExtensions() {
-        val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        runCatching { controller.cameraSelector = selector }
+        portraitExtensionActive = false
+        runCatching { controller.cameraSelector = baseSelector() }
             .onFailure { Log.e("GwixCamera", "Unable to disable camera extension", it) }
     }
 
@@ -101,18 +157,22 @@ class CameraController(context: Context) {
             recording?.stop()
             recording = null
         }
-        disableExtensions()
+        disableNightSight()
         front = !front
-        controller.cameraSelector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        controller.cameraSelector = baseSelector()
+        controller.imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
+        runCatching { controller.enableTorch(false) }
     }
 
     fun hasFlash(): Boolean = runCatching { controller.cameraInfo?.hasFlashUnit() == true }.getOrDefault(false)
 
     fun setLightMode(mode: String) {
-        // Night Sight is an image-processing mode, not the camera flash.
-        controller.imageCaptureFlashMode = when (mode.trim().lowercase()) {
-            "flash" -> if (hasFlash()) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
-            else -> ImageCapture.FLASH_MODE_OFF
+        val flashOn = mode.trim().equals("flash", ignoreCase = true) && hasFlash()
+        controller.imageCaptureFlashMode =
+            if (flashOn) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        if (!flashOn) {
+            runCatching { controller.enableTorch(false) }
+                .onFailure { Log.w("GwixCamera", "Could not switch torch off", it) }
         }
     }
 
@@ -120,7 +180,7 @@ class CameraController(context: Context) {
         val state = controller.zoomState.value ?: return
         val safe = value.coerceIn(state.minZoomRatio, state.maxZoomRatio)
         runCatching { controller.setZoomRatio(safe) }
-            .onFailure { Log.e("GwixCamera", "setZoomRatio failed: ${it.javaClass.simpleName}", it) }
+            .onFailure { Log.e("GwixCamera", "setZoomRatio failed: " + it.javaClass.simpleName, it) }
     }
 
     fun toggleVideo(message: (String) -> Unit): Boolean {
@@ -151,8 +211,8 @@ class CameraController(context: Context) {
                     if (event is VideoRecordEvent.Finalize) {
                         recording = null
                         if (event.hasError()) {
-                            Log.e("GwixCamera", "Video finalize error: ${event.error}", event.cause)
-                            message("Video gagal: ${event.error}")
+                            Log.e("GwixCamera", "Video finalize error: " + event.error, event.cause)
+                            message("Video gagal: " + event.error)
                         } else {
                             message("Video tersimpan di Movies/GwixR30")
                         }
@@ -163,8 +223,8 @@ class CameraController(context: Context) {
             true
         } catch (error: Exception) {
             recording = null
-            Log.e("GwixCamera", "Video start failed: ${error.javaClass.simpleName}", error)
-            message("Video gagal: ${error.javaClass.simpleName}")
+            Log.e("GwixCamera", "Video start failed: " + error.javaClass.simpleName, error)
+            message("Video gagal: " + error.javaClass.simpleName)
             false
         }
     }
@@ -180,14 +240,34 @@ class CameraController(context: Context) {
                         done(true, null, result.savedUri)
                     }
                     override fun onError(error: ImageCaptureException) {
-                        Log.e("GwixCamera", "Photo capture failed: ${error.javaClass.simpleName}", error)
+                        Log.e("GwixCamera", "Photo capture failed: " + error.javaClass.simpleName, error)
                         done(false, error.javaClass.simpleName + ": " + (error.message ?: "unknown"), null)
                     }
                 }
             )
         } catch (error: Exception) {
-            Log.e("GwixCamera", "Photo capture exception: ${error.javaClass.simpleName}", error)
+            Log.e("GwixCamera", "Photo capture exception: " + error.javaClass.simpleName, error)
             done(false, error.javaClass.simpleName + ": " + (error.message ?: "unknown"), null)
+        }
+    }
+
+    fun capturePortrait(done: (Boolean, String?, android.net.Uri?) -> Unit) {
+        if (portraitExtensionActive) {
+            capture(done)
+            return
+        }
+        capture { success, error, uri ->
+            if (!success || uri == null) {
+                done(success, error, uri)
+                return@capture
+            }
+            PortraitProcessor.process(appContext, uri) { processed ->
+                if (processed) {
+                    done(true, null, uri)
+                } else {
+                    done(true, "Efek Portrait gagal diterapkan. Foto asli tetap disimpan.", uri)
+                }
+            }
         }
     }
 }

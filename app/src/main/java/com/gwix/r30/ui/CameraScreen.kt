@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.gwix.r30.camera.CameraController
+import com.gwix.r30.camera.NightSightResult
 import com.gwix.r30.model.CameraConfig
 import com.gwix.r30.ui.components.*
 import kotlinx.coroutines.delay
@@ -27,15 +28,25 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     var countdown by remember { mutableIntStateOf(0) }
     var recording by remember { mutableStateOf(false) }
     var extensionsReady by remember { mutableStateOf<Boolean?>(null) }
+    var flashAvailable by remember { mutableStateOf(flash) }
     val owner = LocalLifecycleOwner.current
 
     LaunchedEffect(camera, owner) {
         camera.controller.bindToLifecycle(owner)
         camera.initializeExtensions { extensionsReady = it }
+        repeat(12) {
+            if (camera.hasFlash()) {
+                flashAvailable = true
+                return@LaunchedEffect
+            }
+            delay(250)
+        }
     }
+
     LaunchedEffect(config.lightMode, mode) {
         camera.setLightMode(if (mode == "night" || mode == "portrait") "off" else config.lightMode)
     }
+
     LaunchedEffect(extensionsReady, config.hdr, mode) {
         if (extensionsReady == false && config.hdr != "off") {
             onConfig(config.copy(hdr = "off"))
@@ -48,20 +59,37 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         }
     }
 
-    fun activateExtension(extension: Int, targetMode: String, successMessage: String) {
-        when (extensionsReady) {
-            null -> toast("Fitur kamera sedang disiapkan. Coba lagi sebentar.")
-            false -> toast("Fitur HDR/Night/Portrait tidak tersedia pada perangkat ini.")
-            true -> {
-                if (camera.enableExtension(extension)) {
-                    mode = targetMode
-                    if (config.hdr != "off") onConfig(config.copy(hdr = "off"))
-                    toast(successMessage)
-                } else {
-                    toast("Mode ini tidak didukung oleh kamera yang sedang dipilih.")
-                }
+    fun activateNightSight() {
+        if (mode == "night") {
+            camera.disableNightSight()
+            mode = "camera"
+            toast("Night Sight nonaktif")
+            return
+        }
+        when (camera.enableNightSight(config.nightExposure.coerceAtLeast(2))) {
+            NightSightResult.OEM_EXTENSION -> {
+                mode = "night"
+                toast("Night Sight aktif. Tahan HP tetap stabil saat memotret.")
+            }
+            NightSightResult.EXPOSURE_FALLBACK -> {
+                mode = "night"
+                toast("Night Sight aktif dengan eksposur lebih terang. Tahan HP tetap stabil.")
+            }
+            NightSightResult.UNAVAILABLE -> {
+                mode = "camera"
+                toast("Kontrol eksposur malam tidak tersedia pada kamera ini.")
             }
         }
+    }
+
+    fun activatePortrait() {
+        val nativeBokeh = camera.enablePortraitMode()
+        mode = "portrait"
+        toast(if (nativeBokeh) {
+            "Portrait blur bawaan kamera aktif."
+        } else {
+            "Portrait aktif dengan pemisahan subjek. Arahkan kamera ke satu orang."
+        })
     }
 
     fun updateConfig(updated: CameraConfig) {
@@ -91,6 +119,20 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         }
     }
 
+    fun takePhoto() {
+        if (mode == "portrait") {
+            camera.capturePortrait { ok, error, _ ->
+                toast(when {
+                    !ok -> "Gagal mengambil foto: " + (error ?: "unknown")
+                    error != null -> error
+                    else -> "Foto Portrait tersimpan."
+                })
+            }
+        } else {
+            capture()
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { ctx ->
             PreviewView(ctx).apply {
@@ -112,20 +154,17 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
             Column {
                 TopBarComponent(
                     night = mode == "night",
-                    onNightToggle = {
-                        if (mode == "night") {
-                            camera.disableExtensions()
-                            mode = "camera"
-                            toast("Night Sight nonaktif")
-                        } else {
-                            activateExtension(ExtensionMode.NIGHT, "night", "Night Sight aktif dari CameraX.")
-                        }
-                    },
+                    onNightToggle = ::activateNightSight,
                     onSettings = { panel = !panel }
                 )
-                if (panel) QuickSettingsPanel(config, flash, ::updateConfig,
+                if (panel) QuickSettingsPanel(
+                    config,
+                    flashAvailable,
+                    ::updateConfig,
                     { toast("Pengaturan lanjutan belum tersedia.") },
-                    { sheet = true })
+                    { sheet = true },
+                    { toast("HDR+ multi-frame belum tersedia pada perangkat ini. Mode HDR biasa tetap dapat digunakan jika didukung.") }
+                )
             }
             Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
                 ZoomSelector(config.zoomOptions, zoom) { requested ->
@@ -133,10 +172,10 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     val actual = if (state == null) requested.coerceAtLeast(1f) else requested.coerceIn(state.minZoomRatio, state.maxZoomRatio)
                     zoom = actual
                     camera.setZoom(actual)
-                    if (actual != requested) toast("Zoom dibatasi kemampuan kamera: ${actual}x")
+                    if (actual != requested) toast("Zoom dibatasi kemampuan kamera: " + actual + "x")
                 }
                 if (countdown > 0) {
-                    Text("$countdown", color = Color.White, style = MaterialTheme.typography.displayLarge)
+                    Text(countdown.toString(), color = Color.White, style = MaterialTheme.typography.displayLarge)
                 }
                 ShutterControls(mode == "night", {
                     if (mode == "video") {
@@ -144,7 +183,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     } else {
                         if (countdown > 0) return@ShutterControls
                         val seconds = config.timer.toIntOrNull() ?: 0
-                        if (seconds == 0) capture() else countdown = seconds
+                        if (seconds == 0) takePhoto() else countdown = seconds
                     }
                 }, {
                     if (recording) {
@@ -163,13 +202,13 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                 ModeSelector(mode) {
                     when (it) {
                         "camera" -> {
-                            camera.disableExtensions()
+                            if (mode == "night") camera.disableNightSight() else camera.disableExtensions()
                             mode = "camera"
                         }
-                        "night" -> activateExtension(ExtensionMode.NIGHT, "night", "Night Sight aktif dari CameraX.")
-                        "portrait" -> activateExtension(ExtensionMode.BOKEH, "portrait", "Portrait blur aktif dari kamera.")
+                        "night" -> activateNightSight()
+                        "portrait" -> activatePortrait()
                         "video" -> {
-                            camera.disableExtensions()
+                            if (mode == "night") camera.disableNightSight() else camera.disableExtensions()
                             mode = "video"
                             toast("Mode video siap. Tekan shutter untuk mulai/berhenti merekam.")
                         }
@@ -182,7 +221,10 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         if (countdown > 0) {
             LaunchedEffect(countdown) {
                 delay(1000)
-                if (countdown == 1) { countdown = 0; capture() } else countdown--
+                if (countdown == 1) {
+                    countdown = 0
+                    takePhoto()
+                } else countdown--
             }
         }
     }
