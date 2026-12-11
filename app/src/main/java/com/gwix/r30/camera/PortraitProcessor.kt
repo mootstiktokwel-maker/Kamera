@@ -47,9 +47,10 @@ object PortraitProcessor {
                 val options = SelfieSegmenterOptions.Builder()
                     .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
                     .build()
-                segmenter = Segmentation.getClient(options)
+                val currentSegmenter = Segmentation.getClient(options)
+                segmenter = currentSegmenter
                 val activeBitmap = bitmap ?: error("Foto tidak tersedia")
-                val task = segmenter.process(InputImage.fromBitmap(activeBitmap, 0))
+                val task = currentSegmenter.process(InputImage.fromBitmap(activeBitmap, 0))
                 task.addOnSuccessListener(main) { mask ->
                     worker.execute {
                         val success = try {
@@ -66,13 +67,13 @@ object PortraitProcessor {
                             false
                         } finally {
                             activeBitmap.recycle()
-                            runCatching { segmenter?.close() }
+                            runCatching { currentSegmenter.close() }
                         }
                         main.execute { onDone(success) }
                     }
                 }.addOnFailureListener(main) {
                     activeBitmap.recycle()
-                    runCatching { segmenter?.close() }
+                    runCatching { currentSegmenter.close() }
                     onDone(false)
                 }
             } catch (_: Throwable) {
@@ -135,7 +136,6 @@ object PortraitProcessor {
             result.setPixels(rowOutput, 0, width, 0, y, width, 1)
         }
         blurred.recycle()
-        source.recycle()
         result.copyTo(source)
     }
 
