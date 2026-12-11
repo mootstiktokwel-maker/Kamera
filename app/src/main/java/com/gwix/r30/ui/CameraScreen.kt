@@ -1,5 +1,6 @@
 package com.gwix.r30.ui
 
+import androidx.camera.extensions.ExtensionMode
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -25,10 +26,69 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     var sheet by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
     var recording by remember { mutableStateOf(false) }
+    var extensionsReady by remember { mutableStateOf<Boolean?>(null) }
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(camera, owner) { camera.controller.bindToLifecycle(owner) }
+
+    LaunchedEffect(camera, owner) {
+        camera.controller.bindToLifecycle(owner)
+        camera.initializeExtensions { extensionsReady = it }
+    }
     LaunchedEffect(config.lightMode, mode) {
-        camera.setLightMode(if (mode == "night") "off" else config.lightMode)
+        camera.setLightMode(if (mode == "night" || mode == "portrait") "off" else config.lightMode)
+    }
+    LaunchedEffect(extensionsReady, config.hdr, mode) {
+        if (extensionsReady == false && config.hdr != "off") {
+            onConfig(config.copy(hdr = "off"))
+            toast("HDR tidak tersedia pada kamera ini. Mode standar tetap aktif.")
+        } else if (extensionsReady == true && config.hdr != "off" && mode == "camera") {
+            if (!camera.enableExtension(ExtensionMode.HDR)) {
+                onConfig(config.copy(hdr = "off"))
+                toast("HDR tidak didukung oleh kamera belakang perangkat ini.")
+            }
+        }
+    }
+
+    fun activateExtension(extension: Int, targetMode: String, successMessage: String) {
+        when (extensionsReady) {
+            null -> toast("Fitur kamera sedang disiapkan. Coba lagi sebentar.")
+            false -> toast("Fitur HDR/Night/Portrait tidak tersedia pada perangkat ini.")
+            true -> {
+                if (camera.enableExtension(extension)) {
+                    mode = targetMode
+                    if (config.hdr != "off") onConfig(config.copy(hdr = "off"))
+                    toast(successMessage)
+                } else {
+                    toast("Mode ini tidak didukung oleh kamera yang sedang dipilih.")
+                }
+            }
+        }
+    }
+
+    fun updateConfig(updated: CameraConfig) {
+        if (updated.hdr == config.hdr) {
+            onConfig(updated)
+        } else if (updated.hdr == "off") {
+            if (mode == "camera") camera.disableExtensions()
+            onConfig(updated)
+        } else {
+            when (extensionsReady) {
+                null -> onConfig(updated)
+                false -> {
+                    onConfig(updated.copy(hdr = "off"))
+                    toast("HDR tidak tersedia pada kamera ini.")
+                }
+                true -> {
+                    if (camera.enableExtension(ExtensionMode.HDR)) {
+                        mode = "camera"
+                        onConfig(updated)
+                        toast(if (updated.hdr == "enhanced") "HDR kamera aktif (mode OEM)." else "HDR kamera aktif.")
+                    } else {
+                        onConfig(updated.copy(hdr = "off"))
+                        toast("HDR tidak didukung oleh kamera belakang perangkat ini.")
+                    }
+                }
+            }
+        }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -53,12 +113,17 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                 TopBarComponent(
                     night = mode == "night",
                     onNightToggle = {
-                        mode = if (mode == "night") "camera" else "night"
-                        toast(if (mode == "night") "Night Sight dipilih; capture saat ini masih memakai exposure standar." else "Night Sight nonaktif")
+                        if (mode == "night") {
+                            camera.disableExtensions()
+                            mode = "camera"
+                            toast("Night Sight nonaktif")
+                        } else {
+                            activateExtension(ExtensionMode.NIGHT, "night", "Night Sight aktif dari CameraX.")
+                        }
                     },
                     onSettings = { panel = !panel }
                 )
-                if (panel) QuickSettingsPanel(config, flash, onConfig,
+                if (panel) QuickSettingsPanel(config, flash, ::updateConfig,
                     { toast("Pengaturan lanjutan belum tersedia.") },
                     { sheet = true })
             }
@@ -87,23 +152,26 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     }
                     camera.switchCamera()
                     zoom = 1f
+                    if (mode == "night" || mode == "portrait") mode = "camera"
+                    if (config.hdr != "off" && extensionsReady == true) {
+                        if (!camera.enableExtension(ExtensionMode.HDR)) onConfig(config.copy(hdr = "off"))
+                    }
                     toast("Kamera diganti")
                 }, {
                     toast("Thumbnail belum tersedia. Foto tersimpan di Galeri > Pictures/GwixR30.")
                 })
                 ModeSelector(mode) {
                     when (it) {
-                        "camera", "night" -> {
-                            mode = it
-                            if (it == "night") toast("Night Sight dipilih; pemrosesan malam lanjutan belum tersedia.")
+                        "camera" -> {
+                            camera.disableExtensions()
+                            mode = "camera"
                         }
-                        "portrait" -> {
-                            mode = "portrait"
-                            toast("Portrait blur belum didukung oleh jalur kamera aktif.")
-                        }
+                        "night" -> activateExtension(ExtensionMode.NIGHT, "night", "Night Sight aktif dari CameraX.")
+                        "portrait" -> activateExtension(ExtensionMode.BOKEH, "portrait", "Portrait blur aktif dari kamera.")
                         "video" -> {
+                            camera.disableExtensions()
                             mode = "video"
-                            toast("Mode video siap. Tekan shutter untuk mulai/berhenti merekam tanpa audio.")
+                            toast("Mode video siap. Tekan shutter untuk mulai/berhenti merekam.")
                         }
                         else -> toast("Mode tambahan belum tersedia.")
                     }
@@ -118,5 +186,5 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
             }
         }
     }
-    if (sheet) ConfigBottomSheet(configs, config, onConfig, onImport, onDelete) { sheet = false }
+    if (sheet) ConfigBottomSheet(configs, config, ::updateConfig, onImport, onDelete) { sheet = false }
 }
