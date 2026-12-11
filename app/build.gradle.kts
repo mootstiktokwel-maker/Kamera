@@ -1,5 +1,5 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }
-android { namespace="com.gwix.r30"; compileSdk=35
+android { namespace="com.gwix.r30"; compileSdk=36
  defaultConfig { applicationId="com.gwix.r30"; minSdk=24; targetSdk=34; versionCode=1; versionName="1.0" }
  buildFeatures { compose=true }
  compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
