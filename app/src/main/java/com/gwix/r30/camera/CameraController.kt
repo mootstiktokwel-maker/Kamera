@@ -11,7 +11,7 @@ import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.LifecycleCameraController
-import androidx.camera.view.video.AudioConfig
+import androidx.camera.video.AudioConfig
 import androidx.core.content.ContextCompat
 import androidx.core.util.Consumer
 import java.text.SimpleDateFormat
@@ -40,11 +40,19 @@ class CameraController(context: Context) {
     fun hasFlash(): Boolean = runCatching { controller.cameraInfo?.hasFlashUnit() == true }.getOrDefault(false)
 
     fun setLightMode(mode: String) {
-        controller.imageCaptureFlashMode = when (mode) {
-            "Flash" -> if (hasFlash()) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
-            "Night" -> ImageCapture.FLASH_MODE_AUTO
+        // Night Sight is an image-processing mode, not the camera flash.
+        controller.imageCaptureFlashMode = when (mode.trim().lowercase()) {
+            "flash" -> if (hasFlash()) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
             else -> ImageCapture.FLASH_MODE_OFF
         }
+    }
+
+    fun setExposureCompensation(requestedIndex: Int) {
+        val info = controller.cameraInfo ?: return
+        val range = info.exposureState.exposureCompensationRange
+        val safeIndex = requestedIndex.coerceIn(range.lower, range.upper)
+        runCatching { controller.cameraControl?.setExposureCompensationIndex(safeIndex) }
+            .onFailure { Log.e("GwixCamera", "Exposure compensation failed", it) }
     }
 
     fun setZoom(value: Float) {
@@ -71,9 +79,12 @@ class CameraController(context: Context) {
             val output = MediaStoreOutputOptions.Builder(
                 appContext.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             ).setContentValues(values).build()
+            val audioGranted = ContextCompat.checkSelfPermission(
+                appContext, android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
             recording = controller.startRecording(
                 output,
-                AudioConfig.AUDIO_DISABLED,
+                if (audioGranted) AudioConfig.AUDIO_ENABLED else AudioConfig.AUDIO_DISABLED,
                 ContextCompat.getMainExecutor(appContext),
                 Consumer { event ->
                     if (event is VideoRecordEvent.Finalize) {
@@ -87,7 +98,7 @@ class CameraController(context: Context) {
                     }
                 }
             )
-            message("Merekam video tanpa audio")
+            message(if (audioGranted) "Merekam video dengan audio" else "Izin mikrofon belum diberikan, video tanpa audio")
             true
         } catch (error: Exception) {
             recording = null
