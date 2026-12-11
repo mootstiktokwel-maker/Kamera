@@ -27,7 +27,10 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     var recording by remember { mutableStateOf(false) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(camera, owner) { camera.controller.bindToLifecycle(owner) }
-    LaunchedEffect(config.lightMode) { camera.setLightMode(config.lightMode) }
+    LaunchedEffect(config.lightMode, mode, config.exposureCompensation, config.nightExposure) {
+        camera.setLightMode(if (mode == "night") "off" else config.lightMode)
+        camera.setExposureCompensation(if (mode == "night") config.nightExposure else config.exposureCompensation)
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { ctx ->
