@@ -145,7 +145,7 @@ class CameraController(context: Context) {
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
             recording = controller.startRecording(
                 output,
-                if (audioGranted) AudioConfig.AUDIO_ENABLED else AudioConfig.AUDIO_DISABLED,
+                if (audioGranted) AudioConfig.create(true) else AudioConfig.AUDIO_DISABLED,
                 ContextCompat.getMainExecutor(appContext),
                 Consumer { event ->
                     if (event is VideoRecordEvent.Finalize) {
