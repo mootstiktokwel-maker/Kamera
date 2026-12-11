@@ -7,6 +7,8 @@ import android.util.Log
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.extensions.ExtensionsManager
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoRecordEvent
@@ -27,12 +29,79 @@ class CameraController(context: Context) {
     private var front = false
     private val appContext = context.applicationContext
     private var recording: Recording? = null
+    private var extensionsManager: ExtensionsManager? = null
+    private var extensionsLoading = false
+    private val extensionInitCallbacks = mutableListOf<(Boolean) -> Unit>()
+
+    fun initializeExtensions(onReady: (Boolean) -> Unit) {
+        if (extensionsManager != null) {
+            onReady(true)
+            return
+        }
+        extensionInitCallbacks.add(onReady)
+        if (extensionsLoading) return
+        extensionsLoading = true
+        val executor = ContextCompat.getMainExecutor(appContext)
+        val providerFuture = ProcessCameraProvider.getInstance(appContext)
+        providerFuture.addListener({
+            try {
+                val provider = providerFuture.get()
+                val managerFuture = ExtensionsManager.getInstanceAsync(appContext, provider)
+                managerFuture.addListener({
+                    val ready = try {
+                        extensionsManager = managerFuture.get()
+                        true
+                    } catch (error: Exception) {
+                        Log.e("GwixCamera", "ExtensionsManager initialization failed", error)
+                        false
+                    }
+                    extensionsLoading = false
+                    val callbacks = extensionInitCallbacks.toList()
+                    extensionInitCallbacks.clear()
+                    callbacks.forEach { it(ready) }
+                }, executor)
+            } catch (error: Exception) {
+                Log.e("GwixCamera", "Camera provider initialization failed", error)
+                extensionsLoading = false
+                val callbacks = extensionInitCallbacks.toList()
+                extensionInitCallbacks.clear()
+                callbacks.forEach { it(false) }
+            }
+        }, executor)
+    }
+
+    fun enableExtension(mode: Int): Boolean {
+        val manager = extensionsManager ?: return false
+        val baseSelector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        return try {
+            if (!manager.isExtensionAvailable(baseSelector, mode)) {
+                disableExtensions()
+                false
+            } else {
+                val selector = manager.getExtensionEnabledCameraSelector(baseSelector, mode)
+                controller.cameraSelector = selector
+                controller.imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
+                true
+            }
+        } catch (error: Exception) {
+            Log.e("GwixCamera", "Unable to enable camera extension mode $mode", error)
+            disableExtensions()
+            false
+        }
+    }
+
+    fun disableExtensions() {
+        val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        runCatching { controller.cameraSelector = selector }
+            .onFailure { Log.e("GwixCamera", "Unable to disable camera extension", it) }
+    }
 
     fun switchCamera() {
         if (recording != null) {
             recording?.stop()
             recording = null
         }
+        disableExtensions()
         front = !front
         controller.cameraSelector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
     }
