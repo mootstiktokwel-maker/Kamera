@@ -17,10 +17,10 @@ fun QuickSettingsPanel(c: CameraConfig, flash: Boolean, onChange: (CameraConfig)
                 onChange(c.copy(lightMode = it, flash = it == "Flash"))
             }
             RowSetting("HDR+", c.hdr, listOf("off", "on", "enhanced"), enabled = false) {}
-            Text("HDR belum tersedia pada jalur kamera saat ini.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("HDR+ belum didukung oleh jalur kamera aktif pada versi ini.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             RowSetting("Timer", c.timer, listOf("off", "3", "10")) { onChange(c.copy(timer = it)) }
-            RowSetting("Ratio", c.ratio, listOf("4:3", "16:9", "full"), enabled = false) {}
-            Text("Pengubahan rasio hasil foto belum tersedia.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            RowSetting("Ratio", c.ratio, listOf("4:3", "16:9", "full")) { onChange(c.copy(ratio = it)) }
+            Text("Rasio preview berubah; rasio file foto masih mengikuti output CameraX.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             RowSetting("Config", c.name, listOf("Pilih")) { onConfig() }
             Button(onClick = onMore, enabled = false, modifier = Modifier.align(androidx.compose.ui.Alignment.End)) { Text("More settings · belum tersedia") }
         }
