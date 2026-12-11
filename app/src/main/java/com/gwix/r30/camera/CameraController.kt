@@ -11,7 +11,7 @@ import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.LifecycleCameraController
-import androidx.camera.video.AudioConfig
+import androidx.camera.view.video.AudioConfig
 import androidx.core.content.ContextCompat
 import androidx.core.util.Consumer
 import java.text.SimpleDateFormat
