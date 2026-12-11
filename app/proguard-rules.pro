@@ -1,0 +1,1 @@
+-keep class com.gwix.r30.model.** { *; }
