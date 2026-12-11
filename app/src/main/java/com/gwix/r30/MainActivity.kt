@@ -20,6 +20,6 @@ class MainActivity:ComponentActivity(){
  private fun toast(s:String){Toast.makeText(this,s,Toast.LENGTH_SHORT).show()}
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);configs=ConfigManager(this);camera=CameraController(this)
  if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)permissions.launch(arrayOf(Manifest.permission.CAMERA,Manifest.permission.RECORD_AUDIO))
- setContent{val active by configs.active.collectAsState();val list by configs.configs.collectAsState();GwixTheme{CameraScreen(active,list,camera,camera.controller.cameraInfo?.hasFlashUnit()==true,configs::select,{picker.launch(arrayOf("application/json","text/json"))},{configs.delete(it)},{camera.capture(this){ok,e->toast(if(ok)"Foto disimpan" else "Gagal: $e")}},{toast(it)})}}
+ setContent{val active by configs.active.collectAsState();val list by configs.configs.collectAsState();GwixTheme{CameraScreen(active,list,camera,camera.controller.cameraInfo?.hasFlashUnit()==true,configs::select,{picker.launch(arrayOf("application/json","text/json"))},{configs.delete(it)},{camera.capture{ok,e,uri->toast(if(ok)"Foto disimpan" else "Gagal: $e")}},{toast(it)})}}
  }
 }
