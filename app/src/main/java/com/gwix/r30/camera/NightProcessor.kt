@@ -36,8 +36,8 @@ object NightProcessor {
 
     class Frame(val jpeg: ByteArray, val rotation: Int, val crop: Rect? = null)
 
-    /** Pengaturan HDR+: ev = kompensasi eksposur yang dipakai saat frame diambil (<= 0). */
-    class HdrSettings(val ev: Float, val enhanced: Boolean)
+    /** Pengaturan HDR+: frame bracket (gelap, normal, terang) digabung per piksel (exposure fusion). */
+    class HdrSettings(val enhanced: Boolean)
 
     private class Luma(val w: Int, val h: Int, val v: IntArray)
 
@@ -81,7 +81,7 @@ object NightProcessor {
         return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
     }
 
-    private fun lumaOf(jpeg: ByteArray, sample: Int): Luma? {
+    private fun lumaOf(jpeg: ByteArray, sample: Int, normalize: Boolean = false): Luma? {
         val bitmap = decode(jpeg, sample) ?: return null
         val w = bitmap.width
         val h = bitmap.height
@@ -92,6 +92,14 @@ object NightProcessor {
         for (i in pixels.indices) {
             val p = pixels[i]
             out[i] = (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
+        }
+        if (normalize && out.isNotEmpty()) {
+            // Frame dengan eksposur berbeda: samakan rata-rata kecerahan agar bisa disejajarkan.
+            var sum = 0L
+            for (v in out) sum += v
+            val mean = max(1f, sum.toFloat() / out.size)
+            val scale = 110f / mean
+            for (i in out.indices) out[i] = min(255, (out[i] * scale).toInt())
         }
         return Luma(w, h, out)
     }
@@ -178,15 +186,15 @@ object NightProcessor {
             val dxs = IntArray(n)
             val dys = IntArray(n)
             if (n > 1) {
-                val r8 = lumaOf(frames[0].jpeg, 8)
-                val r4 = lumaOf(frames[0].jpeg, 4)
-                val r2 = lumaOf(frames[0].jpeg, 2)
+                val r8 = lumaOf(frames[0].jpeg, 8, hdr != null)
+                val r4 = lumaOf(frames[0].jpeg, 4, hdr != null)
+                val r2 = lumaOf(frames[0].jpeg, 2, hdr != null)
                 if (r8 != null && r4 != null && r2 != null) {
                     for (i in 1 until n) {
                         try {
-                            val c8 = lumaOf(frames[i].jpeg, 8) ?: continue
-                            val c4 = lumaOf(frames[i].jpeg, 4) ?: continue
-                            val c2 = lumaOf(frames[i].jpeg, 2) ?: continue
+                            val c8 = lumaOf(frames[i].jpeg, 8, hdr != null) ?: continue
+                            val c4 = lumaOf(frames[i].jpeg, 4, hdr != null) ?: continue
+                            val c2 = lumaOf(frames[i].jpeg, 2, hdr != null) ?: continue
                             if (c8.w != r8.w || c8.h != r8.h || c4.w != r4.w || c2.w != r2.w || c2.h != r2.h) continue
                             val s1 = search(r8, c8, 0, 0, 8, 1)
                             val s2 = search(r4, c4, s1[0] * 2, s1[1] * 2, 3, 2)
@@ -209,9 +217,9 @@ object NightProcessor {
             val outW = width - 2 * margin
             val outH = height - 2 * margin
 
-            // 2) Tone mapping: Night menyesuaikan gelapnya foto, HDR+ mengembalikan eksposur frame
-            //    yang sengaja digelapkan lalu mengangkat bayangan dengan highlight tetap terjaga.
-            val lut = if (hdr != null) hdrLut(n, hdr) else {
+            // 2) Night: tone mapping menyesuaikan gelapnya foto. HDR+: tanpa LUT, frame bracket
+            //    digabung per piksel dengan bobot "eksposur yang pas" (exposure fusion).
+            val lut: IntArray? = if (hdr != null) null else {
                 val tone = analyseTone(frames, n)
                 val gain = tone[0]
                 val white = tone[1]
@@ -227,44 +235,95 @@ object NightProcessor {
                 }
             }
 
-            // 3) Rata-rata frame per strip supaya hemat memori.
+            // 3) Gabungkan frame per strip supaya hemat memori.
             val result = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            // Bobot exposure fusion: piksel dengan kecerahan sedang paling dipercaya.
+            val wLut = FloatArray(256) { y ->
+                val d = (y / 255f - 0.5f) / 0.22f
+                exp(-0.5f * d * d) + 0.002f
+            }
+            val shadowLift = if (hdr != null && hdr.enhanced) 0.20f else 0.12f
             val stripRows = 256
             var y0 = 0
             while (y0 < outH) {
                 val y1 = min(outH, y0 + stripRows)
                 val rows = y1 - y0
                 val count = outW * rows
-                val sumR = IntArray(count)
-                val sumG = IntArray(count)
-                val sumB = IntArray(count)
                 val buffer = IntArray(count)
-                for (i in 0 until n) {
-                    val left = cropRect.left + margin + dxs[i]
-                    val top = cropRect.top + margin + y0 + dys[i]
-                    val piece = decoders[i].decodeRegion(Rect(left, top, left + outW, top + rows), options)
-                        ?: error("Gagal membaca area foto")
-                    check(piece.width == outW && piece.height == rows) { "Ukuran area foto tidak cocok" }
-                    piece.getPixels(buffer, 0, outW, 0, 0, outW, rows)
-                    piece.recycle()
-                    for (k in 0 until count) {
-                        val p = buffer[k]
-                        sumR[k] += (p shr 16) and 0xFF
-                        sumG[k] += (p shr 8) and 0xFF
-                        sumB[k] += p and 0xFF
+                if (lut != null) {
+                    val sumR = IntArray(count)
+                    val sumG = IntArray(count)
+                    val sumB = IntArray(count)
+                    for (i in 0 until n) {
+                        val left = cropRect.left + margin + dxs[i]
+                        val top = cropRect.top + margin + y0 + dys[i]
+                        val piece = decoders[i].decodeRegion(Rect(left, top, left + outW, top + rows), options)
+                            ?: error("Gagal membaca area foto")
+                        check(piece.width == outW && piece.height == rows) { "Ukuran area foto tidak cocok" }
+                        piece.getPixels(buffer, 0, outW, 0, 0, outW, rows)
+                        piece.recycle()
+                        for (k in 0 until count) {
+                            val p = buffer[k]
+                            sumR[k] += (p shr 16) and 0xFF
+                            sumG[k] += (p shr 8) and 0xFF
+                            sumB[k] += p and 0xFF
+                        }
                     }
-                }
-                for (k in 0 until count) {
-                    val r = lut[sumR[k]]
-                    val g = lut[sumG[k]]
-                    val b = lut[sumB[k]]
-                    // Saturasi +12% agar warna tidak pucat setelah dicerahkan.
-                    val l = (r * 54 + g * 183 + b * 19) shr 8
-                    val rr = (l + (((r - l) * 287) shr 8)).coerceIn(0, 255)
-                    val gg = (l + (((g - l) * 287) shr 8)).coerceIn(0, 255)
-                    val bb = (l + (((b - l) * 287) shr 8)).coerceIn(0, 255)
-                    buffer[k] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+                    for (k in 0 until count) {
+                        val r = lut[sumR[k]]
+                        val g = lut[sumG[k]]
+                        val b = lut[sumB[k]]
+                        // Saturasi +12% agar warna tidak pucat setelah dicerahkan.
+                        val l = (r * 54 + g * 183 + b * 19) shr 8
+                        val rr = (l + (((r - l) * 287) shr 8)).coerceIn(0, 255)
+                        val gg = (l + (((g - l) * 287) shr 8)).coerceIn(0, 255)
+                        val bb = (l + (((b - l) * 287) shr 8)).coerceIn(0, 255)
+                        buffer[k] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+                    }
+                } else {
+                    val fr = FloatArray(count)
+                    val fg = FloatArray(count)
+                    val fb = FloatArray(count)
+                    val fw = FloatArray(count)
+                    for (i in 0 until n) {
+                        val left = cropRect.left + margin + dxs[i]
+                        val top = cropRect.top + margin + y0 + dys[i]
+                        val piece = decoders[i].decodeRegion(Rect(left, top, left + outW, top + rows), options)
+                            ?: error("Gagal membaca area foto")
+                        check(piece.width == outW && piece.height == rows) { "Ukuran area foto tidak cocok" }
+                        piece.getPixels(buffer, 0, outW, 0, 0, outW, rows)
+                        piece.recycle()
+                        for (k in 0 until count) {
+                            val p = buffer[k]
+                            val r = (p shr 16) and 0xFF
+                            val g = (p shr 8) and 0xFF
+                            val b = p and 0xFF
+                            val w = wLut[(r * 54 + g * 183 + b * 19) shr 8]
+                            fw[k] += w
+                            fr[k] += w * r
+                            fg[k] += w * g
+                            fb[k] += w * b
+                        }
+                    }
+                    for (k in 0 until count) {
+                        var r = fr[k] / fw[k]
+                        var g = fg[k] / fw[k]
+                        var b = fb[k] / fw[k]
+                        // Angkat bayangan lewat kecerahan saja (rasio warna dipertahankan, tidak menguning).
+                        val l = (r * 0.2126f + g * 0.7152f + b * 0.0722f) / 255f
+                        if (l > 0.004f) {
+                            val target = l + shadowLift * l * (1f - l) * (1f - l)
+                            val scale = (target / l).coerceIn(1f, 2f)
+                            r *= scale
+                            g *= scale
+                            b *= scale
+                        }
+                        buffer[k] = (0xFF shl 24) or
+                            (Math.round(r).coerceIn(0, 255) shl 16) or
+                            (Math.round(g).coerceIn(0, 255) shl 8) or
+                            Math.round(b).coerceIn(0, 255)
+                    }
                 }
                 result.setPixels(buffer, 0, outW, 0, y0, outW, rows)
                 y0 = y1
@@ -285,24 +344,6 @@ object NightProcessor {
             return savedUri
         } finally {
             decoders.forEach { runCatching { it.recycle() } }
-        }
-    }
-
-    /** Kurva HDR+: kembalikan eksposur, redam highlight di atas knee, angkat bayangan. */
-    private fun hdrLut(n: Int, hdr: HdrSettings): IntArray {
-        val gain = 2.0.pow(-hdr.ev.toDouble()).toFloat()
-        val knee = 0.5f
-        val lift = if (hdr.enhanced) 0.42f else 0.26f
-        return IntArray(255 * n + 1) { i ->
-            val x = i / (255.0 * n)
-            var linear = (x.pow(2.2) * gain).toFloat()
-            if (linear > knee) {
-                val t = (linear - knee) / (1f - knee)
-                linear = knee + (1f - knee) * (1f - exp(-t * 2.0).toFloat())
-            }
-            val v = linear.coerceIn(0f, 1f).toDouble().pow(1.0 / 2.2)
-            val out = v + lift * v * (1.0 - v) * (1.0 - v)
-            (out * 255.0 + 0.5).toInt().coerceIn(0, 255)
         }
     }
 

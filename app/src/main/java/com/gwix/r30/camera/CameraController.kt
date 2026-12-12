@@ -277,35 +277,83 @@ class CameraController(context: Context) {
     }
 
     /**
-     * HDR+ software: beberapa frame sengaja digelapkan (highlight aman), digabung untuk menekan noise,
-     * lalu bayangan diangkat. "Enhanced" memakai lebih banyak frame dan angkatan bayangan lebih kuat.
+     * HDR+ software (exposure bracketing + fusion): frame normal sebagai acuan, frame gelap untuk
+     * menyelamatkan langit/lampu, dan (Enhanced) frame terang untuk bayangan. Semua dijajarkan lalu
+     * digabung per piksel di NightProcessor, sehingga warna dan kecerahan tetap natural.
      */
     fun captureHdr(enhanced: Boolean, onProgress: (String) -> Unit, done: (Boolean, String?, android.net.Uri?) -> Unit) {
         if (nightBusy) return
         nightBusy = true
-        val ev = applyHdrExposure(if (enhanced) -1.5f else -1.0f)
-        val settings = NightProcessor.HdrSettings(ev, enhanced)
+        // Pasangan (EV, jumlah frame). Frame pertama harus EV 0 karena menjadi acuan.
+        val plan = if (enhanced) listOf(0f to 2, -1.5f to 2, 1f to 2) else listOf(0f to 2, -1.5f to 2)
         onProgress("HDR+ — tahan HP tetap diam")
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            collectNightFrames(mutableListOf(), if (enhanced) 6 else 4, onProgress, done, settings)
-        }, if (ev < 0f) 400L else 0L)
+        collectHdrFrames(plan, 0, mutableListOf(), NightProcessor.HdrSettings(enhanced), onProgress, done)
     }
 
-    /** Return EV yang benar-benar terpasang (<= 0). */
-    private fun applyHdrExposure(targetEv: Float): Float {
-        return try {
+    private fun collectHdrFrames(
+        plan: List<Pair<Float, Int>>,
+        step: Int,
+        frames: MutableList<NightProcessor.Frame>,
+        settings: NightProcessor.HdrSettings,
+        onProgress: (String) -> Unit,
+        done: (Boolean, String?, android.net.Uri?) -> Unit
+    ) {
+        val total = plan.sumOf { it.second }
+        if (step >= plan.size) {
+            clearNightBoost()
+            onProgress("Memproses HDR+…")
+            NightProcessor.process(appContext, frames, settings) { uri, error ->
+                if (uri != null) finishNight(done, true, null, uri)
+                else finishNight(done, false, error ?: "unknown", null)
+            }
+            return
+        }
+        setExposureEv(plan[step].first)
+        // Beri waktu AE menyesuaikan eksposur baru (tidak perlu untuk EV 0 di awal).
+        val wait = if (step == 0) 0L else 450L
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            grabHdrGroup(plan[step].second, frames, total, onProgress) { ok, error ->
+                if (!ok && frames.isEmpty()) finishNight(done, false, error ?: "Frame tidak terbaca", null)
+                else collectHdrFrames(plan, step + 1, frames, settings, onProgress, done)
+            }
+        }, wait)
+    }
+
+    private fun grabHdrGroup(
+        count: Int,
+        frames: MutableList<NightProcessor.Frame>,
+        total: Int,
+        onProgress: (String) -> Unit,
+        next: (Boolean, String?) -> Unit
+    ) {
+        if (count <= 0) {
+            next(true, null)
+            return
+        }
+        grabFrame { frame, error ->
+            if (frame == null) {
+                next(false, error)
+                return@grabFrame
+            }
+            frames.add(frame)
+            onProgress("HDR+ " + frames.size + "/" + total + " — tahan HP tetap diam")
+            grabHdrGroup(count - 1, frames, total, onProgress, next)
+        }
+    }
+
+    /** Pasang kompensasi eksposur (EV) sedekat mungkin dengan target. */
+    private fun setExposureEv(targetEv: Float) {
+        try {
             val info = controller.cameraInfo
             val control = controller.cameraControl
-            if (info == null || control == null) return 0f
+            if (info == null || control == null) return
             val exposure = info.exposureState
             val step = exposure.exposureCompensationStep.toFloat()
-            if (!exposure.isExposureCompensationSupported || step <= 0f || exposure.exposureCompensationRange.lower >= 0) return 0f
-            val index = Math.round(targetEv / step).coerceIn(exposure.exposureCompensationRange.lower, 0)
-            control.setExposureCompensationIndex(index)
-            index * step
+            if (!exposure.isExposureCompensationSupported || step <= 0f) return
+            val range = exposure.exposureCompensationRange
+            control.setExposureCompensationIndex(Math.round(targetEv / step).coerceIn(range.lower, range.upper))
         } catch (error: Throwable) {
-            Log.w("GwixCamera", "HDR exposure bracket failed", error)
-            0f
+            Log.w("GwixCamera", "Exposure bracket failed", error)
         }
     }
 
