@@ -66,6 +66,9 @@ class CameraController(context: Context) {
     private var portraitExtensionActive = false
     private var nightOemActive = false
     private var nightBusy = false
+
+    /** True saat burst Night Sight / HDR+ sedang berjalan. */
+    val isBusy: Boolean get() = nightBusy
     private val extensionInitCallbacks = mutableListOf<(Boolean) -> Unit>()
 
     fun initializeExtensions(onReady: (Boolean) -> Unit) {
@@ -285,7 +288,7 @@ class CameraController(context: Context) {
         if (nightBusy) return
         nightBusy = true
         // Pasangan (EV, jumlah frame). Frame pertama harus EV 0 karena menjadi acuan.
-        val plan = if (enhanced) listOf(0f to 2, -1.5f to 2, 1f to 2) else listOf(0f to 2, -1.5f to 2)
+        val plan = if (enhanced) listOf(0f to 2, -1.5f to 2, 1f to 2, 2f to 1) else listOf(0f to 2, -1.5f to 1, 1f to 2)
         onProgress("HDR+ — tahan HP tetap diam")
         collectHdrFrames(plan, 0, mutableListOf(), NightProcessor.HdrSettings(enhanced), onProgress, done)
     }
@@ -312,7 +315,7 @@ class CameraController(context: Context) {
         // Beri waktu AE menyesuaikan eksposur baru (tidak perlu untuk EV 0 di awal).
         val wait = if (step == 0) 0L else 450L
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            grabHdrGroup(plan[step].second, frames, total, onProgress) { ok, error ->
+            grabHdrGroup(plan[step].second, plan[step].first, frames, total, onProgress) { ok, error ->
                 if (!ok && frames.isEmpty()) finishNight(done, false, error ?: "Frame tidak terbaca", null)
                 else collectHdrFrames(plan, step + 1, frames, settings, onProgress, done)
             }
@@ -321,6 +324,7 @@ class CameraController(context: Context) {
 
     private fun grabHdrGroup(
         count: Int,
+        ev: Float,
         frames: MutableList<NightProcessor.Frame>,
         total: Int,
         onProgress: (String) -> Unit,
@@ -335,9 +339,9 @@ class CameraController(context: Context) {
                 next(false, error)
                 return@grabFrame
             }
-            frames.add(frame)
+            frames.add(NightProcessor.Frame(frame.jpeg, frame.rotation, frame.crop, ev))
             onProgress("HDR+ " + frames.size + "/" + total + " — tahan HP tetap diam")
-            grabHdrGroup(count - 1, frames, total, onProgress, next)
+            grabHdrGroup(count - 1, ev, frames, total, onProgress, next)
         }
     }
 

@@ -34,7 +34,7 @@ object NightProcessor {
     private const val TAG = "GwixNight"
     private val worker = Executors.newSingleThreadExecutor()
 
-    class Frame(val jpeg: ByteArray, val rotation: Int, val crop: Rect? = null)
+    class Frame(val jpeg: ByteArray, val rotation: Int, val crop: Rect? = null, val ev: Float = 0f)
 
     /** Pengaturan HDR+: frame bracket (gelap, normal, terang) digabung per piksel (exposure fusion). */
     class HdrSettings(val enhanced: Boolean)
@@ -180,11 +180,12 @@ object NightProcessor {
                 }
             }
             require(frames.isNotEmpty()) { "Frame tidak bisa dibaca" }
-            val n = frames.size
+            var n = frames.size
 
             // 1) Penyejajaran frame (3 tahap: 1/8 -> 1/4 -> 1/2 resolusi).
-            val dxs = IntArray(n)
-            val dys = IntArray(n)
+            var dxs = IntArray(n)
+            var dys = IntArray(n)
+            val scores = FloatArray(n)
             if (n > 1) {
                 val r8 = lumaOf(frames[0].jpeg, 8, hdr != null)
                 val r4 = lumaOf(frames[0].jpeg, 4, hdr != null)
@@ -201,16 +202,51 @@ object NightProcessor {
                             val s3 = search(r2, c2, s2[0] * 2, s2[1] * 2, 2, 2)
                             dxs[i] = s3[0] * 2
                             dys[i] = s3[1] * 2
+                            scores[i] = sad(r2, c2, s3[0], s3[1], 2)
                         } catch (t: Throwable) {
                             Log.w(TAG, "Alignment skipped for frame $i", t)
                         }
                     }
                 }
             }
-            val maxShift = min(width, height) / 12
+            // HDR+: batas geser lebih kecil agar tepi foto tidak banyak terpotong.
+            val maxShift = min(width, height) / (if (hdr != null) 24 else 12)
+            val atLimit = BooleanArray(n)
             for (i in 0 until n) {
+                atLimit[i] = abs(dxs[i]) >= maxShift || abs(dys[i]) >= maxShift
                 dxs[i] = dxs[i].coerceIn(-maxShift, maxShift)
                 dys[i] = dys[i].coerceIn(-maxShift, maxShift)
+            }
+            if (hdr != null && n > 2) {
+                // Buang frame yang jelas gagal disejajarkan (geser mentok atau selisih ekstrem). Frame ber-EV berbeda
+                // wajar sedikit berbeda, jadi ambangnya sengaja longgar.
+                val others = ArrayList<Float>()
+                for (i in 1 until n) others.add(scores[i])
+                others.sort()
+                val median = others[others.size / 2]
+                val keep = BooleanArray(n) { true }
+                for (i in 1 until n) {
+                    if (atLimit[i] || (scores[i] > 40f && scores[i] > 4f * median)) keep[i] = false
+                }
+                if (keep.any { !it }) {
+                    val newX = ArrayList<Int>()
+                    val newY = ArrayList<Int>()
+                    for (i in n - 1 downTo 0) {
+                        if (!keep[i]) {
+                            runCatching { decoders[i].recycle() }
+                            decoders.removeAt(i)
+                            frames.removeAt(i)
+                        }
+                    }
+                    for (i in 0 until n) if (keep[i]) {
+                        newX.add(dxs[i])
+                        newY.add(dys[i])
+                    }
+                    Log.i(TAG, "HDR+ frames dropped: " + (n - frames.size))
+                    n = frames.size
+                    dxs = newX.toIntArray()
+                    dys = newY.toIntArray()
+                }
             }
             var margin = 0
             for (i in 0 until n) margin = max(margin, max(abs(dxs[i]), abs(dys[i])))
@@ -243,7 +279,19 @@ object NightProcessor {
                 val d = (y / 255f - 0.5f) / 0.22f
                 exp(-0.5f * d * d) + 0.002f
             }
-            val shadowLift = if (hdr != null && hdr.enhanced) 0.20f else 0.12f
+            // Penolak gerakan: frame ber-EV sama dengan acuan yang pikselnya jauh berbeda diberi bobot kecil.
+            val ghostLut = FloatArray(256) { d ->
+                max(0.03f, exp(-0.5f * (d / 28f) * (d / 28f)))
+            }
+            // Angkat bayangan lewat kecerahan: makin gelap makin naik, area terang tidak berubah.
+            val shadowStrength = if (hdr != null && hdr.enhanced) 0.36 else 0.26
+            val scaleLut = FloatArray(1024) { i ->
+                val l = max(i, 1) / 1023.0
+                val target = l.pow(1.0 - shadowStrength * (1.0 - l))
+                val fade = min(1.0, l / 0.03)
+                (1.0 + (min(4.0, target / l) - 1.0) * fade).toFloat()
+            }
+            val refEv = frames[0].ev
             val stripRows = 256
             var y0 = 0
             while (y0 < outH) {
@@ -286,6 +334,7 @@ object NightProcessor {
                     val fg = FloatArray(count)
                     val fb = FloatArray(count)
                     val fw = FloatArray(count)
+                    val refY = IntArray(count)
                     for (i in 0 until n) {
                         val left = cropRect.left + margin + dxs[i]
                         val top = cropRect.top + margin + y0 + dys[i]
@@ -294,12 +343,16 @@ object NightProcessor {
                         check(piece.width == outW && piece.height == rows) { "Ukuran area foto tidak cocok" }
                         piece.getPixels(buffer, 0, outW, 0, 0, outW, rows)
                         piece.recycle()
+                        val sameAsRef = i > 0 && abs(frames[i].ev - refEv) < 0.01f
                         for (k in 0 until count) {
                             val p = buffer[k]
                             val r = (p shr 16) and 0xFF
                             val g = (p shr 8) and 0xFF
                             val b = p and 0xFF
-                            val w = wLut[(r * 54 + g * 183 + b * 19) shr 8]
+                            val y = (r * 54 + g * 183 + b * 19) shr 8
+                            if (i == 0) refY[k] = y
+                            var w = wLut[y]
+                            if (sameAsRef) w *= ghostLut[min(255, abs(y - refY[k]))]
                             fw[k] += w
                             fr[k] += w * r
                             fg[k] += w * g
@@ -310,15 +363,12 @@ object NightProcessor {
                         var r = fr[k] / fw[k]
                         var g = fg[k] / fw[k]
                         var b = fb[k] / fw[k]
-                        // Angkat bayangan lewat kecerahan saja (rasio warna dipertahankan, tidak menguning).
+                        // Rasio warna dipertahankan, hanya kecerahan yang diangkat (tidak menguning).
                         val l = (r * 0.2126f + g * 0.7152f + b * 0.0722f) / 255f
-                        if (l > 0.004f) {
-                            val target = l + shadowLift * l * (1f - l) * (1f - l)
-                            val scale = (target / l).coerceIn(1f, 2f)
-                            r *= scale
-                            g *= scale
-                            b *= scale
-                        }
+                        val scale = scaleLut[(l * 1023f).toInt().coerceIn(0, 1023)]
+                        r *= scale
+                        g *= scale
+                        b *= scale
                         buffer[k] = (0xFF shl 24) or
                             (Math.round(r).coerceIn(0, 255) shl 16) or
                             (Math.round(g).coerceIn(0, 255) shl 8) or
