@@ -42,11 +42,15 @@ object NightProcessor {
     private class Luma(val w: Int, val h: Int, val v: IntArray)
 
     private val srgbToLinear = FloatArray(256) { (it / 255.0).pow(2.2).toFloat() }
+    private val linearToSrgb = IntArray(4097) {
+        (it / 4096.0).pow(1.0 / 2.2).let { value -> (value * 255.0 + 0.5).toInt().coerceIn(0, 255) }
+    }
 
     /** Makin gelap scene, makin banyak frame (3..8) dan makin lama waktunya. */
     fun framesFor(meanLuma: Float): Int {
         val darkness = (1f - meanLuma / 120f).coerceIn(0f, 1f)
-        return 3 + Math.round(darkness * 5f)
+        // More independent samples improve shadow SNR; cap the burst for older devices.
+        return 4 + Math.round(darkness * 6f)
     }
 
     /** Rata-rata kecerahan 0..255 dari satu frame JPEG. */
@@ -255,20 +259,11 @@ object NightProcessor {
 
             // 2) Night: tone mapping menyesuaikan gelapnya foto. HDR+: tanpa LUT, frame bracket
             //    digabung per piksel dengan bobot "eksposur yang pas" (exposure fusion).
-            val lut: IntArray? = if (hdr != null) null else {
+            val toneGain: Float? = if (hdr != null) null else {
                 val tone = analyseTone(frames, n)
-                val gain = tone[0]
-                val white = tone[1]
-                Log.i(TAG, "frames=$n margin=$margin gain=$gain white=$white")
-                // Strength 0 = foto sudah terang, hanya rata-rata frame (tanpa dicerahkan). Makin gelap makin kuat.
-                val strength = ((gain - 1f) / 2f).coerceIn(0f, 1f)
-                IntArray(255 * n + 1) { i ->
-                    val x = i / (255.0 * n)
-                    val linear = (x.pow(2.2) * gain).toFloat()
-                    val mapped = linear * (1f + linear / (white * white)) / (1f + linear)
-                    val bright = mapped.coerceIn(0f, 1f).toDouble().pow(1.0 / 2.4)
-                    ((x * (1f - strength) + bright * strength) * 255.0 + 0.5).toInt().coerceIn(0, 255)
-                }
+                val gain = tone[0].coerceIn(1f, 3.2f)
+                Log.i(TAG, "Night tone: frames=$n margin=$margin adaptiveGain=$gain")
+                gain
             }
 
             // 3) Gabungkan frame per strip supaya hemat memori.
@@ -299,10 +294,11 @@ object NightProcessor {
                 val rows = y1 - y0
                 val count = outW * rows
                 val buffer = IntArray(count)
-                if (lut != null) {
-                    val sumR = IntArray(count)
-                    val sumG = IntArray(count)
-                    val sumB = IntArray(count)
+                if (toneGain != null) {
+                    // Average in linear light, not gamma-encoded JPEG space.
+                    val sumR = FloatArray(count)
+                    val sumG = FloatArray(count)
+                    val sumB = FloatArray(count)
                     for (i in 0 until n) {
                         val left = cropRect.left + margin + dxs[i]
                         val top = cropRect.top + margin + y0 + dys[i]
@@ -313,20 +309,36 @@ object NightProcessor {
                         piece.recycle()
                         for (k in 0 until count) {
                             val p = buffer[k]
-                            sumR[k] += (p shr 16) and 0xFF
-                            sumG[k] += (p shr 8) and 0xFF
-                            sumB[k] += p and 0xFF
+                            sumR[k] += srgbToLinear[(p shr 16) and 0xFF]
+                            sumG[k] += srgbToLinear[(p shr 8) and 0xFF]
+                            sumB[k] += srgbToLinear[p and 0xFF]
                         }
                     }
                     for (k in 0 until count) {
-                        val r = lut[sumR[k]]
-                        val g = lut[sumG[k]]
-                        val b = lut[sumB[k]]
-                        // Saturasi +12% agar warna tidak pucat setelah dicerahkan.
-                        val l = (r * 54 + g * 183 + b * 19) shr 8
-                        val rr = (l + (((r - l) * 287) shr 8)).coerceIn(0, 255)
-                        val gg = (l + (((g - l) * 287) shr 8)).coerceIn(0, 255)
-                        val bb = (l + (((b - l) * 287) shr 8)).coerceIn(0, 255)
+                        var r = sumR[k] / n
+                        var g = sumG[k] / n
+                        var b = sumB[k] / n
+                        val luma = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
+
+                        // Lift shadows smoothly while compressing highlights. Apply one
+                        // luminance gain to RGB so lamp colors and neutral tones are preserved.
+                        val gain = toneGain
+                        val mappedLuma = (luma * gain) / (1f + luma * (gain - 1f))
+                        val scale = if (luma > 1e-5f) (mappedLuma / luma).coerceAtMost(4.0f) else 1f
+                        r *= scale
+                        g *= scale
+                        b *= scale
+
+                        // Mild chroma denoise in deep shadows, without spatially blurring edges.
+                        val outLuma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                        val chromaDenoise = 0.12f * (1f - (luma / 0.16f).coerceIn(0f, 1f))
+                        r = outLuma + (r - outLuma) * (1f - chromaDenoise)
+                        g = outLuma + (g - outLuma) * (1f - chromaDenoise)
+                        b = outLuma + (b - outLuma) * (1f - chromaDenoise)
+
+                        val rr = linearToSrgb[(r.coerceIn(0f, 1f) * 4096f).toInt()]
+                        val gg = linearToSrgb[(g.coerceIn(0f, 1f) * 4096f).toInt()]
+                        val bb = linearToSrgb[(b.coerceIn(0f, 1f) * 4096f).toInt()]
                         buffer[k] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
                     }
                 } else {
