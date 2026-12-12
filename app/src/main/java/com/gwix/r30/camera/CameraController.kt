@@ -238,8 +238,14 @@ class CameraController(context: Context) {
             } ?: return null
             val ranges = manager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return null
-            ranges.filter { it.lower >= 5 && it.upper >= 10 }
+            val usable = ranges.filter { it.lower >= 5 && it.upper >= 10 }
+            // Utamakan batas bawah >= 8 fps (rana maks sekitar 1/8 dtk) agar frame tidak buram oleh goyangan tangan.
+            // Frame lebih pendek dikompensasi jumlah frame yang lebih banyak saat merge.
+            val sharper = usable.filter { it.lower >= 8 }
+            val picked = (if (sharper.isNotEmpty()) sharper else usable)
                 .minWithOrNull(compareBy<Range<Int>>({ it.lower }, { -it.upper }))
+            Log.i("GwixCamera", "night fps range: " + picked + " dari " + ranges.joinToString())
+            picked
         } catch (error: Throwable) {
             Log.w("GwixCamera", "Could not read FPS ranges", error)
             null
@@ -267,14 +273,24 @@ class CameraController(context: Context) {
                 finishNight(done, false, error ?: "Frame tidak terbaca", null)
                 return@grabFrame
             }
-            val luma = NightProcessor.meanLuma(probe.jpeg)
-            val total = NightProcessor.framesFor(luma)
-            if (luma >= 110f) {
+            val stats = NightProcessor.sceneStats(probe.jpeg)
+            val luma = stats.mean
+            // EV capture: negatif jika ada sumber cahaya yang hampir clip (lampu), supaya tidak meledak di frame mentah.
+            val evTarget = nightEvFor(stats)
+            // EV negatif = frame lebih gelap dan lebih noisy, jadi tambah jumlah frame untuk menebus.
+            val extraFrames = if (evTarget <= -1f) 2 else 0
+            val total = minOf(12, NightProcessor.framesFor(luma) + extraFrames)
+            Log.i(
+                "GwixCamera",
+                "night probe: mean=" + Math.round(luma) + " clip%=" + Math.round(stats.clipFrac * 10000f) / 100f +
+                    " p99=" + stats.p99 + " evTarget=" + evTarget + " frames=" + total
+            )
+            if (luma >= 110f && evTarget >= 0f) {
                 // Scene sudah terang: frame uji ikut dipakai, tidak ada penambahan eksposur.
                 collectNightFrames(mutableListOf(probe), total, onProgress, done, null)
             } else {
                 val darkness = (1f - luma / 120f).coerceIn(0f, 1f)
-                applyNightBoost(darkness)
+                applyNightBoost(darkness, evTarget)
                 onProgress("Night Sight — menyesuaikan eksposur…")
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     collectNightFrames(mutableListOf(), total, onProgress, done, null)
@@ -365,20 +381,38 @@ class CameraController(context: Context) {
         }
     }
 
-    private fun applyNightBoost(darkness: Float) {
+    /**
+     * EV capture malam dari statistik frame uji. Ada lampu hampir clip -> EV negatif (-0,5..-2) agar lampu tidak
+     * meledak sebelum merge (frame yang sudah clip tidak bisa dipulihkan); selebihnya EV positif kecil sesuai gelapnya scene.
+     * Bayangan diangkat belakangan di NightProcessor, bukan dengan eksposur berlebih.
+     */
+    private fun nightEvFor(stats: NightProcessor.NightStats): Float {
+        val clip = stats.clipFrac
+        val highlightEv = when {
+            clip > 0.020f -> -2.0f
+            clip > 0.005f -> -1.5f
+            clip > 0.001f -> -1.0f
+            clip > 0.0002f -> -0.5f
+            else -> 0f
+        }
+        if (highlightEv < 0f) return highlightEv
+        val darkness = (1f - stats.mean / 120f).coerceIn(0f, 1f)
+        return 0.8f * darkness
+    }
+
+    private fun applyNightBoost(darkness: Float, targetEv: Float) {
         try {
             val info = controller.cameraInfo
             val control = controller.cameraControl
             if (info != null && control != null) {
                 val exposure = info.exposureState
-                if (exposure.isExposureCompensationSupported && exposure.exposureCompensationRange.upper > 0) {
+                if (exposure.isExposureCompensationSupported) {
                     val step = exposure.exposureCompensationStep.toFloat()
                     if (step > 0f) {
-                        // Keep capture exposure modest: aggressive positive EV washes out lamps.
-                        val targetEv = 0.8f * darkness
-                        val index = Math.round(targetEv / step)
-                            .coerceIn(0, exposure.exposureCompensationRange.upper)
+                        val range = exposure.exposureCompensationRange
+                        val index = Math.round(targetEv / step).coerceIn(range.lower, range.upper)
                         control.setExposureCompensationIndex(index)
+                        Log.i("GwixCamera", "night EV: target=" + targetEv + " step=" + step + " index=" + index + " range=" + range)
                     }
                 }
             }

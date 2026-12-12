@@ -39,6 +39,29 @@ object NightProcessor {
     /** Pengaturan HDR+: frame bracket (gelap, normal, terang) digabung per piksel (exposure fusion). */
     class HdrSettings(val enhanced: Boolean)
 
+    /** Hasil analisis cepat satu frame uji (skala 0..255): dipakai CameraController untuk memilih EV capture malam. */
+    class NightStats(val mean: Float, val clipFrac: Float, val p99: Int)
+
+    /**
+     * Semua angka penyetelan Night di satu tempat. Ubah di sini lalu bandingkan log "GwixNight".
+     * MAX_GAIN sebaiknya <= 8 supaya kurva tone tetap monoton (tidak ada inversi kecerahan).
+     */
+    private object NightTune {
+        const val MAX_GAIN = 5.0f          // pengangkatan maksimum di bayangan (dulu 3.2)
+        const val TONE_C = 0.10f           // luma linear tempat pengangkatan tinggal separuh; kecil = highlight lebih aman
+        const val MAX_PIXEL_SCALE = 8f     // batas gain per piksel (dulu 4)
+        const val BLACK_PCT = 0.004f       // 0,4% piksel tergelap dianggap hitam (langit/dinding gelap tidak keabuan)
+        const val BLACK_MAX = 0.01f        // batas atas black point (luma linear)
+        const val SATURATION = 1.10f       // warna tidak pucat setelah diangkat
+        const val CHROMA_DENOISE = 0.10f   // desaturasi ringan di bayangan (dulu 0.12)
+        const val GHOST_SIGMA = 24f        // toleransi beda piksel antar frame, skala 0..255
+        const val BLUR_KEEP_RATIO = 0.45   // frame dengan ketajaman < 45% frame terbaik dibuang
+        const val DETAIL_CELL = 16         // ukuran sel blur besar untuk local contrast
+        const val LOCAL_CONTRAST = 0.18f   // 0 = mati
+        const val SHARP_AMOUNT = 0.50f     // 0 = mati
+        const val NOISE_FLOOR = 0.012f     // detail di bawah ini dianggap noise (luma 0..1)
+    }
+
     private class Luma(val w: Int, val h: Int, val v: IntArray)
 
     private val srgbToLinear = FloatArray(256) { (it / 255.0).pow(2.2).toFloat() }
@@ -153,6 +176,189 @@ object NightProcessor {
         return if (best < centerScore * 0.98f) intArrayOf(bx, by) else intArrayOf(cx, cy)
     }
 
+    /** Rata-rata, porsi piksel hampir putih (clip) dan persentil 99 dari satu frame JPEG (skala 0..255). */
+    fun sceneStats(jpeg: ByteArray): NightStats {
+        val luma = lumaOf(jpeg, 4) ?: return NightStats(128f, 0f, 255)
+        val hist = IntArray(256)
+        var sum = 0L
+        for (v in luma.v) {
+            hist[v.coerceIn(0, 255)]++
+            sum += v
+        }
+        val total = max(1, luma.v.size)
+        var clip = 0
+        for (i in 250..255) clip += hist[i]
+        var acc = 0
+        var p99 = 255
+        for (i in 0..255) {
+            acc += hist[i]
+            if (acc >= total * 0.99) {
+                p99 = i
+                break
+            }
+        }
+        return NightStats(sum.toFloat() / total, clip.toFloat() / total, p99)
+    }
+
+    /** Ketajaman frame: varians Laplacian pada luma. Makin besar makin tajam. */
+    private fun sharpness(l: Luma): Double {
+        val w = l.w
+        val h = l.h
+        if (w < 3 || h < 3) return 0.0
+        var sum = 0.0
+        var sum2 = 0.0
+        var c = 0
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val i = row + x
+                val lap = (4 * l.v[i] - l.v[i - 1] - l.v[i + 1] - l.v[i - w] - l.v[i + w]).toDouble()
+                sum += lap
+                sum2 += lap * lap
+                c++
+            }
+        }
+        if (c == 0) return 0.0
+        val mean = sum / c
+        return sum2 / c - mean * mean
+    }
+
+    private fun smooth01(a: Float, b: Float, x: Float): Float {
+        val t = ((x - a) / (b - a)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    private fun boxBlur(a: FloatArray, w: Int, h: Int, r: Int) {
+        val tmp = FloatArray(a.size)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var s = 0f
+                var c = 0
+                for (k in -r..r) {
+                    val xx = x + k
+                    if (xx in 0 until w) {
+                        s += a[y * w + xx]
+                        c++
+                    }
+                }
+                tmp[y * w + x] = s / c
+            }
+        }
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var s = 0f
+                var c = 0
+                for (k in -r..r) {
+                    val yy = y + k
+                    if (yy in 0 until h) {
+                        s += tmp[yy * w + x]
+                        c++
+                    }
+                }
+                a[y * w + x] = s / c
+            }
+        }
+    }
+
+    /**
+     * Tahap detail setelah tone mapping (hanya Night): local contrast di luma (selisih terhadap blur besar,
+     * hanya midtone) + sharpen luma dengan gerbang noise (lemah di bayangan). Diproses per strip supaya hemat memori.
+     * small/cnt = jumlah luma 0..1 per sel DETAIL_CELL yang dikumpulkan saat tone mapping.
+     */
+    private fun applyDetail(bm: Bitmap, w: Int, h: Int, small: FloatArray, cnt: IntArray, sw: Int, sh: Int) {
+        val f = NightTune.DETAIL_CELL
+        val useLc = NightTune.LOCAL_CONTRAST > 0f
+        if (useLc) {
+            for (k in small.indices) small[k] = if (cnt[k] > 0) small[k] / cnt[k] else 0f
+            boxBlur(small, sw, sh, 2)
+            boxBlur(small, sw, sh, 2)
+        }
+        val nf = NightTune.NOISE_FLOOR
+        val stripH = 128
+        var carry: IntArray? = null
+        val below = IntArray(w)
+        var y0 = 0
+        while (y0 < h) {
+            val y1 = min(h, y0 + stripH)
+            val rows = y1 - y0
+            val px = IntArray(rows * w)
+            bm.getPixels(px, 0, w, 0, y0, w, rows)
+            val hasBelow = y1 < h
+            if (hasBelow) bm.getPixels(below, 0, w, 0, y1, w, 1)
+            // Baris asli terakhir strip ini dipakai sebagai halo atas strip berikutnya (sebelum diubah).
+            val nextCarry = IntArray(w)
+            System.arraycopy(px, (rows - 1) * w, nextCarry, 0, w)
+
+            val ly = FloatArray((rows + 2) * w)
+            fun fill(src: IntArray, srcOff: Int, dstRow: Int) {
+                var s = srcOff
+                var d = dstRow * w
+                for (x in 0 until w) {
+                    val p = src[s++]
+                    ly[d++] = (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) / 65280f
+                }
+            }
+            val top = carry
+            if (top != null) fill(top, 0, 0) else fill(px, 0, 0)
+            for (r in 0 until rows) fill(px, r * w, r + 1)
+            if (hasBelow) fill(below, 0, rows + 1) else fill(px, (rows - 1) * w, rows + 1)
+
+            for (r in 0 until rows) {
+                val a0 = r * w
+                val c0 = (r + 1) * w
+                val b0 = (r + 2) * w
+                var cy0 = 0
+                var cy1 = 0
+                var fy = 0f
+                if (useLc) {
+                    val gy = (((y0 + r) + 0.5f) / f - 0.5f).coerceIn(0f, sh - 1f)
+                    cy0 = gy.toInt()
+                    cy1 = min(cy0 + 1, sh - 1)
+                    fy = gy - cy0
+                }
+                for (x in 0 until w) {
+                    val l = ly[c0 + x]
+                    val xm = if (x > 0) x - 1 else 0
+                    val xp = if (x < w - 1) x + 1 else w - 1
+                    val fine = (ly[a0 + xm] + ly[a0 + x] + ly[a0 + xp] +
+                        ly[c0 + xm] + l + ly[c0 + xp] +
+                        ly[b0 + xm] + ly[b0 + x] + ly[b0 + xp]) / 9f
+                    val d = l - fine
+                    val ad = abs(d)
+                    var dl = 0f
+                    if (ad > nf) {
+                        dl = d * NightTune.SHARP_AMOUNT * smooth01(nf, 3f * nf, ad) * smooth01(0.04f, 0.20f, l)
+                    }
+                    if (useLc) {
+                        val gx = ((x + 0.5f) / f - 0.5f).coerceIn(0f, sw - 1f)
+                        val cx0 = gx.toInt()
+                        val cx1 = min(cx0 + 1, sw - 1)
+                        val fx = gx - cx0
+                        val top2 = small[cy0 * sw + cx0] * (1f - fx) + small[cy0 * sw + cx1] * fx
+                        val bot2 = small[cy1 * sw + cx0] * (1f - fx) + small[cy1 * sw + cx1] * fx
+                        val base = top2 * (1f - fy) + bot2 * fy
+                        val midW = smooth01(0.05f, 0.30f, l) * (1f - smooth01(0.80f, 1.0f, l))
+                        dl += (l - base) * NightTune.LOCAL_CONTRAST * midW
+                    }
+                    if (dl > 0.12f) dl = 0.12f
+                    if (dl < -0.12f) dl = -0.12f
+                    val shift = dl * 255f
+                    if (shift >= 0.5f || shift <= -0.5f) {
+                        val i = a0 + x
+                        val p = px[i]
+                        val rr = (((p shr 16) and 0xFF) + shift).toInt().coerceIn(0, 255)
+                        val gg = (((p shr 8) and 0xFF) + shift).toInt().coerceIn(0, 255)
+                        val bb = ((p and 0xFF) + shift).toInt().coerceIn(0, 255)
+                        px[i] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+                    }
+                }
+            }
+            bm.setPixels(px, 0, w, 0, y0, w, rows)
+            carry = nextCarry
+            y0 = y1
+        }
+    }
+
     private fun stack(context: Context, input: List<Frame>, hdr: HdrSettings?): Uri {
         require(input.isNotEmpty()) { "Tidak ada frame" }
         val ref = input[0]
@@ -185,6 +391,44 @@ object NightProcessor {
             }
             require(frames.isNotEmpty()) { "Frame tidak bisa dibaca" }
             var n = frames.size
+
+            // 0) Night: frame paling tajam jadi acuan penyejajaran, frame yang jauh lebih buram dibuang
+            //    (min. 3 frame tersisa). Frame buram dari goyangan tangan ikut dirata-rata = hasil lembek.
+            if (hdr == null && n > 1) {
+                val sharp = DoubleArray(n)
+                for (i in 0 until n) {
+                    val l = lumaOf(frames[i].jpeg, 4)
+                    sharp[i] = if (l != null) sharpness(l) else 0.0
+                }
+                var best = 0
+                for (i in 1 until n) if (sharp[i] > sharp[best]) best = i
+                if (best != 0) {
+                    val tf = frames[0]
+                    frames[0] = frames[best]
+                    frames[best] = tf
+                    val td = decoders[0]
+                    decoders[0] = decoders[best]
+                    decoders[best] = td
+                    val ts = sharp[0]
+                    sharp[0] = sharp[best]
+                    sharp[best] = ts
+                }
+                var kept = n
+                for (i in n - 1 downTo 1) {
+                    if (kept > 3 && sharp[i] < sharp[0] * NightTune.BLUR_KEEP_RATIO) {
+                        runCatching { decoders[i].recycle() }
+                        decoders.removeAt(i)
+                        frames.removeAt(i)
+                        kept--
+                    }
+                }
+                Log.i(
+                    TAG,
+                    "Night frames: total=$n kept=$kept refSharp=" + Math.round(sharp[0]) +
+                        " lapVar=" + sharp.joinToString(",") { Math.round(it).toString() }
+                )
+                n = frames.size
+            }
 
             // 1) Penyejajaran frame (3 tahap: 1/8 -> 1/4 -> 1/2 resolusi).
             var dxs = IntArray(n)
@@ -259,11 +503,15 @@ object NightProcessor {
 
             // 2) Night: tone mapping menyesuaikan gelapnya foto. HDR+: tanpa LUT, frame bracket
             //    digabung per piksel dengan bobot "eksposur yang pas" (exposure fusion).
-            val toneGain: Float? = if (hdr != null) null else {
-                val tone = analyseTone(frames, n)
-                val gain = tone[0].coerceIn(1f, 3.2f)
-                Log.i(TAG, "Night tone: frames=$n margin=$margin adaptiveGain=$gain")
-                gain
+            val tone: FloatArray? = if (hdr != null) null else analyseTone(frames, n)
+            val toneGain: Float? = tone?.get(0)?.coerceIn(1f, NightTune.MAX_GAIN)
+            val blackPoint = if (tone != null) tone[2] else 0f
+            if (tone != null) {
+                Log.i(
+                    TAG,
+                    "Night tone: frames=$n margin=$margin adaptiveGain=$toneGain black=$blackPoint" +
+                        " p50=" + tone[3] + " clipIn=" + tone[4] + " p99=" + tone[5]
+                )
             }
 
             // 3) Gabungkan frame per strip supaya hemat memori.
@@ -287,6 +535,17 @@ object NightProcessor {
                 (1.0 + (min(4.0, target / l) - 1.0) * fade).toFloat()
             }
             val refEv = frames[0].ev
+            // Night: bobot anti-ghost antar frame (selisih luma 0..255 -> bobot).
+            val nightGhostLut = FloatArray(256) { d ->
+                val z = d / NightTune.GHOST_SIGMA
+                max(0.05f, exp(-0.5f * z * z))
+            }
+            // Night: rata-rata luma per sel besar, dikumpulkan saat tone mapping untuk local contrast.
+            val cell = NightTune.DETAIL_CELL
+            val smallW = (outW + cell - 1) / cell
+            val smallH = (outH + cell - 1) / cell
+            val smallSum = FloatArray(smallW * smallH)
+            val smallCnt = IntArray(smallW * smallH)
             val stripRows = 256
             var y0 = 0
             while (y0 < outH) {
@@ -295,10 +554,13 @@ object NightProcessor {
                 val count = outW * rows
                 val buffer = IntArray(count)
                 if (toneGain != null) {
-                    // Average in linear light, not gamma-encoded JPEG space.
+                    // Rata-rata berbobot di cahaya linear (bukan di ruang gamma JPEG). Piksel yang jauh beda
+                    // dari frame acuan (objek bergerak / frame goyang) dikecilkan bobotnya.
                     val sumR = FloatArray(count)
                     val sumG = FloatArray(count)
                     val sumB = FloatArray(count)
+                    val sumW = FloatArray(count)
+                    val refY = IntArray(count)
                     for (i in 0 until n) {
                         val left = cropRect.left + margin + dxs[i]
                         val top = cropRect.top + margin + y0 + dys[i]
@@ -309,37 +571,73 @@ object NightProcessor {
                         piece.recycle()
                         for (k in 0 until count) {
                             val p = buffer[k]
-                            sumR[k] += srgbToLinear[(p shr 16) and 0xFF]
-                            sumG[k] += srgbToLinear[(p shr 8) and 0xFF]
-                            sumB[k] += srgbToLinear[p and 0xFF]
+                            val r8 = (p shr 16) and 0xFF
+                            val g8 = (p shr 8) and 0xFF
+                            val b8 = p and 0xFF
+                            val y8 = (r8 * 54 + g8 * 183 + b8 * 19) shr 8
+                            val wt: Float
+                            if (i == 0) {
+                                refY[k] = y8
+                                wt = 1f
+                            } else {
+                                wt = nightGhostLut[min(255, abs(y8 - refY[k]))]
+                            }
+                            sumW[k] += wt
+                            sumR[k] += wt * srgbToLinear[r8]
+                            sumG[k] += wt * srgbToLinear[g8]
+                            sumB[k] += wt * srgbToLinear[b8]
                         }
                     }
                     for (k in 0 until count) {
-                        var r = sumR[k] / n
-                        var g = sumG[k] / n
-                        var b = sumB[k] / n
+                        val inv = 1f / sumW[k]
+                        var r = sumR[k] * inv
+                        var g = sumG[k] * inv
+                        var b = sumB[k] * inv
                         val luma = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
 
-                        // Lift shadows smoothly while compressing highlights. Apply one
-                        // luminance gain to RGB so lamp colors and neutral tones are preserved.
-                        val gain = toneGain
-                        val mappedLuma = (luma * gain) / (1f + luma * (gain - 1f))
-                        val scale = if (luma > 1e-5f) (mappedLuma / luma).coerceAtMost(4.0f) else 1f
+                        // Kurva tone monoton: gain penuh (toneGain) di bayangan, memudar ke 1 di area terang,
+                        // jadi lampu dan lingkaran cahayanya TIDAK ikut dinaikkan. Black point menjaga hitam sejati.
+                        // Satu gain luma untuk RGB sekaligus supaya warna lampu dan netral terjaga.
+                        val yn = if (luma > blackPoint) (luma - blackPoint) / (1f - blackPoint) else 0f
+                        val u = yn / NightTune.TONE_C
+                        val localGain = 1f + (toneGain - 1f) / (1f + u * u)
+                        val mappedLuma = yn * localGain
+                        val scale = if (luma > 1e-5f) (mappedLuma / luma).coerceAtMost(NightTune.MAX_PIXEL_SCALE) else 1f
                         r *= scale
                         g *= scale
                         b *= scale
 
-                        // Mild chroma denoise in deep shadows, without spatially blurring edges.
+                        // Denoise chroma ringan di bayangan + saturasi naik sedikit agar warna tidak pucat.
                         val outLuma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                        val chromaDenoise = 0.12f * (1f - (luma / 0.16f).coerceIn(0f, 1f))
-                        r = outLuma + (r - outLuma) * (1f - chromaDenoise)
-                        g = outLuma + (g - outLuma) * (1f - chromaDenoise)
-                        b = outLuma + (b - outLuma) * (1f - chromaDenoise)
+                        val chroma = NightTune.SATURATION *
+                            (1f - NightTune.CHROMA_DENOISE * (1f - (luma / 0.12f).coerceIn(0f, 1f)))
+                        r = max(0f, outLuma + (r - outLuma) * chroma)
+                        g = max(0f, outLuma + (g - outLuma) * chroma)
+                        b = max(0f, outLuma + (b - outLuma) * chroma)
+                        // Jika melewati putih, skala turun bersama (hue tidak bergeser).
+                        val peak = max(r, max(g, b))
+                        if (peak > 1f) {
+                            val fit = 1f / peak
+                            r *= fit
+                            g *= fit
+                            b *= fit
+                        }
 
                         val rr = linearToSrgb[(r.coerceIn(0f, 1f) * 4096f).toInt()]
                         val gg = linearToSrgb[(g.coerceIn(0f, 1f) * 4096f).toInt()]
                         val bb = linearToSrgb[(b.coerceIn(0f, 1f) * 4096f).toInt()]
                         buffer[k] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+                    }
+                    // Kumpulkan luma per sel besar untuk local contrast.
+                    for (yy in 0 until rows) {
+                        val rowBase = yy * outW
+                        val cellRow = ((y0 + yy) / cell) * smallW
+                        for (xx in 0 until outW) {
+                            val p = buffer[rowBase + xx]
+                            val idx = cellRow + xx / cell
+                            smallSum[idx] += (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) / 65280f
+                            smallCnt[idx]++
+                        }
                     }
                 } else {
                     val fr = FloatArray(count)
@@ -391,6 +689,17 @@ object NightProcessor {
                 y0 = y1
             }
 
+            // 3b) Night: local contrast + sharpen luma (Night saja; HDR+ tidak disentuh).
+            if (toneGain != null) {
+                val tDetail = System.nanoTime()
+                applyDetail(result, outW, outH, smallSum, smallCnt, smallW, smallH)
+                Log.i(
+                    TAG,
+                    "Night detail: lc=" + NightTune.LOCAL_CONTRAST + " sharp=" + NightTune.SHARP_AMOUNT +
+                        " noiseFloor=" + NightTune.NOISE_FLOOR + " took=" + ((System.nanoTime() - tDetail) / 1_000_000) + "ms"
+                )
+            }
+
             // 4) Putar sesuai orientasi, simpan ke galeri.
             val finalBitmap = if (ref.rotation != 0) {
                 val matrix = Matrix().apply { postRotate(ref.rotation.toFloat()) }
@@ -440,7 +749,7 @@ object NightProcessor {
             }
             used++
         }
-        if (sumR == null || sumG == null || sumB == null || used == 0) return floatArrayOf(2f, 2f)
+        if (sumR == null || sumG == null || sumB == null || used == 0) return floatArrayOf(2f, 2f, 0f, 0.1f, 0f, 1f)
 
         val hist = IntArray(256)
         var logSum = 0.0
@@ -468,7 +777,23 @@ object NightProcessor {
         val maxGain = 4f + 2.5f * n
         val gain = (0.22f / logAvg).coerceIn(1f, maxGain)
         val white = max(2f, gain * lin99)
-        return floatArrayOf(gain, white)
+
+        // Tambahan: black point, median, dan porsi piksel clip dari rata-rata frame (untuk tone Night + log).
+        var accB = 0
+        var blackIdx = -1
+        var medIdx = -1
+        var clip = 0
+        for (i in 0..255) {
+            accB += hist[i]
+            if (blackIdx < 0 && accB >= total * NightTune.BLACK_PCT) blackIdx = i
+            if (medIdx < 0 && accB >= total * 0.5) medIdx = i
+            if (i >= 250) clip += hist[i]
+        }
+        val blackLin = min(srgbToLinear[max(blackIdx, 0)], NightTune.BLACK_MAX) * 0.8f
+        val medLin = srgbToLinear[max(medIdx, 0)]
+        val clipFrac = clip.toFloat() / total
+        // Indeks: 0 gain, 1 white, 2 black point (linear), 3 median (linear), 4 porsi clip, 5 persentil 99 (linear).
+        return floatArrayOf(gain, white, blackLin, medLin, clipFrac, lin99)
     }
 
     private fun save(context: Context, bitmap: Bitmap, prefix: String): Uri {
