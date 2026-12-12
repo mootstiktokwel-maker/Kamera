@@ -29,6 +29,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     var recording by remember { mutableStateOf(false) }
     var extensionsReady by remember { mutableStateOf<Boolean?>(null) }
     var flashAvailable by remember { mutableStateOf(flash) }
+    var nightStatus by remember { mutableStateOf<String?>(null) }
     val owner = LocalLifecycleOwner.current
 
     LaunchedEffect(camera, owner) {
@@ -81,7 +82,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
             }
             NightSightResult.EXPOSURE_FALLBACK -> {
                 mode = "night"
-                toast("Night Sight aktif dengan eksposur lebih terang. Tahan HP tetap stabil.")
+                toast("Night Sight multi-frame aktif. Makin gelap, makin lama. Tahan HP tetap stabil.")
             }
             NightSightResult.UNAVAILABLE -> {
                 mode = "camera"
@@ -128,7 +129,12 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     }
 
     fun takePhoto() {
-        if (mode == "portrait") {
+        if (mode == "night") {
+            camera.captureNight({ nightStatus = it }) { ok, error, _ ->
+                nightStatus = null
+                toast(if (ok) "Foto Night Sight disimpan" else "Gagal: " + (error ?: "unknown"))
+            }
+        } else if (mode == "portrait") {
             camera.capturePortrait { ok, error, _ ->
                 toast(when {
                     !ok -> "Gagal mengambil foto: " + (error ?: "unknown")
@@ -185,6 +191,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                 if (countdown > 0) {
                     Text(countdown.toString(), color = Color.White, style = MaterialTheme.typography.displayLarge)
                 }
+                nightStatus?.let { Text(it, color = Color.White) }
                 ShutterControls(mode == "night", {
                     if (mode == "video") {
                         recording = camera.toggleVideo(toast)

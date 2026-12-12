@@ -4,7 +4,14 @@ import android.content.ContentValues
 import android.content.Context
 import android.provider.MediaStore
 import android.util.Log
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.util.Range
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.extensions.ExtensionMode
@@ -20,6 +27,7 @@ import androidx.core.util.Consumer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
 
 enum class NightSightResult {
     OEM_EXTENSION,
@@ -40,6 +48,8 @@ class CameraController(context: Context) {
     private var extensionsManager: ExtensionsManager? = null
     private var extensionsLoading = false
     private var portraitExtensionActive = false
+    private var nightOemActive = false
+    private var nightBusy = false
     private val extensionInitCallbacks = mutableListOf<(Boolean) -> Unit>()
 
     fun initializeExtensions(onReady: (Boolean) -> Unit) {
@@ -155,31 +165,156 @@ class CameraController(context: Context) {
     fun enableNightSight(exposureIndex: Int): NightSightResult {
         portraitExtensionActive = false
         if (extensionsManager != null && enableExtension(ExtensionMode.NIGHT)) {
+            nightOemActive = true
             resetExposureCompensation()
             return NightSightResult.OEM_EXTENSION
         }
 
+        nightOemActive = false
         disableExtensions()
         val info = controller.cameraInfo ?: return NightSightResult.UNAVAILABLE
-        val exposure = info.exposureState
-        val range = exposure.exposureCompensationRange
-        if (!exposure.isExposureCompensationSupported || range.upper <= 0) {
-            return NightSightResult.UNAVAILABLE
-        }
         val control = controller.cameraControl ?: return NightSightResult.UNAVAILABLE
-        val target = exposureIndex.coerceIn(1, range.upper)
-        return try {
-            control.setExposureCompensationIndex(target)
-            NightSightResult.EXPOSURE_FALLBACK
-        } catch (error: Exception) {
-            Log.e("GwixCamera", "Night exposure fallback failed", error)
-            NightSightResult.UNAVAILABLE
+
+        // Eksposur frame dinaikkan sekitar +2 EV (bukan hanya 2 langkah kecil) supaya preview dan foto lebih terang.
+        val exposure = info.exposureState
+        if (exposure.isExposureCompensationSupported && exposure.exposureCompensationRange.upper > 0) {
+            val step = exposure.exposureCompensationStep.toFloat()
+            val twoEv = if (step > 0f) Math.round(2f / step) else exposureIndex
+            val target = max(exposureIndex, twoEv).coerceIn(1, exposure.exposureCompensationRange.upper)
+            runCatching { control.setExposureCompensationIndex(target) }
+                .onFailure { Log.e("GwixCamera", "Night exposure compensation failed", it) }
         }
+        // Izinkan sensor memakai waktu rana lebih panjang (fps lebih rendah) saat gelap.
+        setLongExposure(true)
+        return NightSightResult.EXPOSURE_FALLBACK
     }
 
     fun disableNightSight() {
+        nightOemActive = false
+        setLongExposure(false)
         disableExtensions()
         resetExposureCompensation()
+    }
+
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    @kotlin.OptIn(ExperimentalCamera2Interop::class)
+    private fun setLongExposure(enable: Boolean) {
+        try {
+            val control = controller.cameraControl ?: return
+            val camera2 = Camera2CameraControl.from(control)
+            if (!enable) {
+                camera2.clearCaptureRequestOptions()
+                return
+            }
+            val range = lowFpsRange() ?: return
+            camera2.setCaptureRequestOptions(
+                CaptureRequestOptions.Builder()
+                    .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+                    .build()
+            )
+        } catch (error: Throwable) {
+            Log.w("GwixCamera", "Long exposure option not applied", error)
+        }
+    }
+
+    private fun lowFpsRange(): Range<Int>? {
+        return try {
+            val manager = appContext.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+            val facing = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+            val id = manager.cameraIdList.firstOrNull {
+                manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == facing
+            } ?: return null
+            val ranges = manager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return null
+            ranges.filter { it.lower >= 5 && it.upper >= 10 }
+                .minWithOrNull(compareBy<Range<Int>>({ it.lower }, { -it.upper }))
+        } catch (error: Throwable) {
+            Log.w("GwixCamera", "Could not read FPS ranges", error)
+            null
+        }
+    }
+
+    /**
+     * Night Sight multi-frame. Jumlah frame (dan lama menunggu) ditentukan dari gelapnya scene:
+     * makin gelap makin banyak frame. Jika kamera punya Night Extension bawaan, itu yang dipakai.
+     */
+    fun captureNight(onProgress: (String) -> Unit, done: (Boolean, String?, android.net.Uri?) -> Unit) {
+        if (nightOemActive) {
+            capture(done)
+            return
+        }
+        if (nightBusy) return
+        nightBusy = true
+        grabNightFrames(mutableListOf(), 0, onProgress, done)
+    }
+
+    private fun finishNight(done: (Boolean, String?, android.net.Uri?) -> Unit, ok: Boolean, error: String?, uri: android.net.Uri?) {
+        nightBusy = false
+        done(ok, error, uri)
+    }
+
+    private fun grabNightFrames(
+        frames: MutableList<NightProcessor.Frame>,
+        total: Int,
+        onProgress: (String) -> Unit,
+        done: (Boolean, String?, android.net.Uri?) -> Unit
+    ) {
+        if (total > 0 && frames.size >= total) {
+            onProgress("Memproses Night Sight…")
+            NightProcessor.process(appContext, frames) { uri, error ->
+                if (uri != null) finishNight(done, true, null, uri)
+                else finishNight(done, false, error ?: "unknown", null)
+            }
+            return
+        }
+        try {
+            controller.takePicture(
+                ContextCompat.getMainExecutor(appContext),
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        val frame = try {
+                            val buffer = image.planes[0].buffer
+                            val bytes = ByteArray(buffer.remaining())
+                            buffer.get(bytes)
+                            NightProcessor.Frame(bytes, image.imageInfo.rotationDegrees)
+                        } catch (error: Throwable) {
+                            Log.e("GwixCamera", "Night frame read failed", error)
+                            null
+                        } finally {
+                            image.close()
+                        }
+                        if (frame == null) {
+                            finishNight(done, false, "Frame tidak terbaca", null)
+                            return
+                        }
+                        frames.add(frame)
+                        var count = total
+                        if (frames.size == 1) {
+                            count = NightProcessor.framesFor(NightProcessor.meanLuma(frame.jpeg))
+                        }
+                        onProgress("Night Sight " + frames.size + "/" + count + " — tahan HP tetap diam")
+                        grabNightFrames(frames, count, onProgress, done)
+                    }
+
+                    override fun onError(error: ImageCaptureException) {
+                        Log.e("GwixCamera", "Night frame capture failed: " + error.javaClass.simpleName, error)
+                        if (frames.isEmpty()) {
+                            finishNight(done, false, error.javaClass.simpleName + ": " + (error.message ?: "unknown"), null)
+                        } else {
+                            // Pakai frame yang sudah terkumpul.
+                            grabNightFrames(frames, frames.size, onProgress, done)
+                        }
+                    }
+                }
+            )
+        } catch (error: Exception) {
+            Log.e("GwixCamera", "Night capture exception", error)
+            if (frames.isEmpty()) {
+                finishNight(done, false, error.javaClass.simpleName + ": " + (error.message ?: "unknown"), null)
+            } else {
+                grabNightFrames(frames, frames.size, onProgress, done)
+            }
+        }
     }
 
     private fun resetExposureCompensation() {
