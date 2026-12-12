@@ -30,7 +30,6 @@ import com.gwix.r30.model.CameraConfig
 import com.gwix.r30.ui.components.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -50,8 +49,6 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     val context = LocalContext.current
     val shutterSound = remember { ShutterSound(context) }
     DisposableEffect(shutterSound) { onDispose { shutterSound.release() } }
-    val uiScope = rememberCoroutineScope()
-    var videoStarting by remember { mutableStateOf(false) }
     var thumb by remember { mutableStateOf<ImageBitmap?>(null) }
     var viewerUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var showViewer by remember { mutableStateOf(false) }
@@ -138,24 +135,8 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         onConfig(updated)
     }
 
-    // Video: klik terdengar dulu, rekaman mulai setelahnya agar suara tidak ikut terekam. Saat berhenti, klik dimainkan setelah rekaman ditutup.
-    fun toggleVideoWithSound() {
-        if (recording) {
-            recording = camera.toggleVideo(toast)
-            shutterSound.play()
-        } else if (!videoStarting) {
-            videoStarting = true
-            shutterSound.play()
-            uiScope.launch {
-                delay(ShutterSound.DURATION_MS)
-                recording = camera.toggleVideo(toast)
-                videoStarting = false
-            }
-        }
-    }
-
     fun takePhoto() {
-        // Suara jepretan di semua mode foto (Camera/HDR+, Portrait, Night); tidak diulang saat burst masih berjalan.
+        // Suara jepretan hanya untuk foto (Camera/HDR+, Portrait, Night); tidak diulang saat burst masih berjalan. Video tanpa suara.
         if (!camera.isBusy) shutterSound.play()
         if (mode == "night") {
             camera.captureNight({ nightStatus = it }) { ok, error, _ ->
@@ -223,7 +204,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                 nightStatus?.let { Text(it, color = Color.White) }
                 ShutterControls(mode == "night", {
                     if (mode == "video") {
-                        toggleVideoWithSound()
+                        recording = camera.toggleVideo(toast)
                     } else {
                         if (countdown > 0) return@ShutterControls
                         val seconds = config.timer.toIntOrNull() ?: 0
