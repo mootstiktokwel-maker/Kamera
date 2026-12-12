@@ -132,15 +132,19 @@ class CameraController(context: Context) {
         }
     }
 
+    private fun isExtensionAvailableSafely(mode: Int): Boolean {
+        val manager = extensionsManager ?: return false
+        return try {
+            manager.isExtensionAvailable(baseSelector(), mode)
+        } catch (error: Throwable) {
+            Log.w("GwixCamera", "Extension availability check failed for mode=$mode; using software fallback", error)
+            false
+        }
+    }
+
     fun extensionDiagnostics(): String {
-        val manager = extensionsManager
-        val selector = baseSelector()
-        val night = runCatching {
-            manager?.isExtensionAvailable(selector, ExtensionMode.NIGHT) == true
-        }.getOrDefault(false)
-        val hdr = runCatching {
-            manager?.isExtensionAvailable(selector, ExtensionMode.HDR) == true
-        }.getOrDefault(false)
+        val night = isExtensionAvailableSafely(ExtensionMode.NIGHT)
+        val hdr = isExtensionAvailableSafely(ExtensionMode.HDR)
 
         var exposureRange = "tidak diketahui"
         var isoRange = "tidak diketahui"
@@ -183,7 +187,7 @@ class CameraController(context: Context) {
 
     fun enableNightSight(exposureIndex: Int): NightSightResult {
         portraitExtensionActive = false
-        if (extensionsManager != null && enableExtension(ExtensionMode.NIGHT)) {
+        if (isExtensionAvailableSafely(ExtensionMode.NIGHT) && enableExtension(ExtensionMode.NIGHT)) {
             nightOemActive = true
             resetExposureCompensation()
             return NightSightResult.OEM_EXTENSION
@@ -370,7 +374,10 @@ class CameraController(context: Context) {
                 if (exposure.isExposureCompensationSupported && exposure.exposureCompensationRange.upper > 0) {
                     val step = exposure.exposureCompensationStep.toFloat()
                     if (step > 0f) {
-                        val index = Math.round(2f * darkness / step).coerceIn(0, exposure.exposureCompensationRange.upper)
+                        // Keep capture exposure modest: aggressive positive EV washes out lamps.
+                        val targetEv = 0.8f * darkness
+                        val index = Math.round(targetEv / step)
+                            .coerceIn(0, exposure.exposureCompensationRange.upper)
                         control.setExposureCompensationIndex(index)
                     }
                 }
@@ -379,7 +386,7 @@ class CameraController(context: Context) {
             Log.w("GwixCamera", "Night exposure boost failed", error)
         }
         // Hanya saat benar-benar gelap, izinkan waktu rana lebih panjang.
-        if (darkness > 0.35f) setLongExposure(true)
+        if (darkness > 0.20f) setLongExposure(true)
     }
 
     private fun clearNightBoost() {
