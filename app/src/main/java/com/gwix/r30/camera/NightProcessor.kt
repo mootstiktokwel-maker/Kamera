@@ -34,7 +34,7 @@ object NightProcessor {
     private const val TAG = "GwixNight"
     private val worker = Executors.newSingleThreadExecutor()
 
-    class Frame(val jpeg: ByteArray, val rotation: Int)
+    class Frame(val jpeg: ByteArray, val rotation: Int, val crop: Rect? = null)
 
     private class Luma(val w: Int, val h: Int, val v: IntArray)
 
@@ -143,9 +143,16 @@ object NightProcessor {
         val ref = input[0]
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(ref.jpeg, 0, ref.jpeg.size, bounds)
-        val width = bounds.outWidth
-        val height = bounds.outHeight
-        require(width > 0 && height > 0) { "Frame tidak valid" }
+        val fullWidth = bounds.outWidth
+        val fullHeight = bounds.outHeight
+        require(fullWidth > 0 && fullHeight > 0) { "Frame tidak valid" }
+        // Area foto sesuai rasio yang dipilih (viewport kamera), dalam koordinat JPEG.
+        val cropRect = ref.crop?.takeIf {
+            it.left >= 0 && it.top >= 0 && it.right <= fullWidth && it.bottom <= fullHeight &&
+                it.width() > 0 && it.height() > 0
+        } ?: Rect(0, 0, fullWidth, fullHeight)
+        val width = cropRect.width()
+        val height = cropRect.height()
 
         // Hanya pakai frame dengan ukuran sama dengan frame pertama.
         val frames = ArrayList<Frame>()
@@ -154,7 +161,7 @@ object NightProcessor {
             for (f in input) {
                 val d = runCatching { BitmapRegionDecoder.newInstance(f.jpeg, 0, f.jpeg.size, false) }.getOrNull()
                     ?: continue
-                if (d.width == width && d.height == height) {
+                if (d.width == fullWidth && d.height == fullHeight) {
                     frames.add(f)
                     decoders.add(d)
                 } else {
@@ -225,8 +232,8 @@ object NightProcessor {
                 val sumB = IntArray(count)
                 val buffer = IntArray(count)
                 for (i in 0 until n) {
-                    val left = margin + dxs[i]
-                    val top = margin + y0 + dys[i]
+                    val left = cropRect.left + margin + dxs[i]
+                    val top = cropRect.top + margin + y0 + dys[i]
                     val piece = decoders[i].decodeRegion(Rect(left, top, left + outW, top + rows), options)
                         ?: error("Gagal membaca area foto")
                     check(piece.width == outW && piece.height == rows) { "Ukuran area foto tidak cocok" }

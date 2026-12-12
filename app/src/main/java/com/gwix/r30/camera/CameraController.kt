@@ -277,7 +277,7 @@ class CameraController(context: Context) {
                             val buffer = image.planes[0].buffer
                             val bytes = ByteArray(buffer.remaining())
                             buffer.get(bytes)
-                            NightProcessor.Frame(bytes, image.imageInfo.rotationDegrees)
+                            NightProcessor.Frame(bytes, image.imageInfo.rotationDegrees, android.graphics.Rect(image.cropRect))
                         } catch (error: Throwable) {
                             Log.e("GwixCamera", "Night frame read failed", error)
                             null

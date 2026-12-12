@@ -156,11 +156,14 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
             PreviewView(ctx).apply {
                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                 controller = camera.controller
-                scaleType = PreviewView.ScaleType.FIT_CENTER
+                scaleType = PreviewView.ScaleType.FILL_CENTER
             }
         }, update = { view ->
-            view.scaleType = PreviewView.ScaleType.FIT_CENTER
-        }, modifier = Modifier.fillMaxSize())
+            view.scaleType = PreviewView.ScaleType.FILL_CENTER
+        }, modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(if (config.ratio == "4:3") 3f / 4f else 9f / 16f)
+            .align(androidx.compose.ui.Alignment.Center))
 
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
             Column {
