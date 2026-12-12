@@ -103,6 +103,55 @@ class CameraController(context: Context) {
         }
     }
 
+    fun extensionDiagnostics(): String {
+        val manager = extensionsManager
+        val selector = baseSelector()
+        val night = runCatching {
+            manager?.isExtensionAvailable(selector, ExtensionMode.NIGHT) == true
+        }.getOrDefault(false)
+        val hdr = runCatching {
+            manager?.isExtensionAvailable(selector, ExtensionMode.HDR) == true
+        }.getOrDefault(false)
+
+        var exposureRange = "tidak diketahui"
+        var isoRange = "tidak diketahui"
+        var raw = false
+        var cameraId = "tidak ditemukan"
+        try {
+            val cameraManager = appContext.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+            cameraId = cameraManager.cameraIdList.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id).get(
+                    android.hardware.camera2.CameraCharacteristics.LENS_FACING
+                ) == android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+            } ?: cameraManager.cameraIdList.firstOrNull().orEmpty()
+            if (cameraId.isNotBlank()) {
+                val chars = cameraManager.getCameraCharacteristics(cameraId)
+                exposureRange = chars.get(
+                    android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE
+                )?.let { "${it.lower}..${it.upper} ns" } ?: "tidak tersedia"
+                isoRange = chars.get(
+                    android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
+                )?.let { "${it.lower}..${it.upper}" } ?: "tidak tersedia"
+                raw = chars.get(
+                    android.hardware.camera2.CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
+                )?.contains(
+                    android.hardware.camera2.CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW
+                ) == true
+            }
+        } catch (error: Exception) {
+            Log.e("GwixCamera", "Camera2 capability diagnosis failed", error)
+        }
+
+        val summary = "Night Extension: ${if (night) "tersedia" else "tidak tersedia"} | " +
+            "HDR Extension: ${if (hdr) "tersedia" else "tidak tersedia"} | " +
+            "Camera2 RAW: ${if (raw) "tersedia" else "tidak tersedia"}"
+        Log.i(
+            "GwixCamera",
+            "$summary; cameraId=$cameraId; exposureTimeRange=$exposureRange; sensitivityRange=$isoRange"
+        )
+        return summary
+    }
+
     fun enableNightSight(exposureIndex: Int): NightSightResult {
         portraitExtensionActive = false
         if (extensionsManager != null && enableExtension(ExtensionMode.NIGHT)) {
