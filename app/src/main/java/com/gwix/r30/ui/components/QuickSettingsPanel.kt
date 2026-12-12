@@ -14,8 +14,7 @@ fun QuickSettingsPanel(
     flash: Boolean,
     onChange: (CameraConfig) -> Unit,
     onMore: () -> Unit,
-    onConfig: () -> Unit,
-    onHdrPlusInfo: () -> Unit
+    onConfig: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -30,17 +29,14 @@ fun QuickSettingsPanel(
                 lightOptions
             ) { onChange(c.copy(lightMode = it.lowercase(), flash = it.equals("flash", true))) }
 
-            RowSetting("HDR", c.hdr, listOf("off", "on", "enhanced")) {
+            RowSetting("HDR+", c.hdr, listOf("off", "on", "enhanced")) {
                 onChange(c.copy(hdr = it))
             }
             Text(
-                "HDR memakai pemrosesan OEM jika kamera mendukung. Ini berbeda dari HDR+ Google.",
+                "HDR+ menggabungkan beberapa frame saat jepret. Tunggu sebentar setelah shutter.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            RowSetting("HDR+", "Tidak tersedia", listOf("info")) {
-                onHdrPlusInfo()
-            }
             RowSetting("Timer", c.timer, listOf("off", "3", "10")) { onChange(c.copy(timer = it)) }
             RowSetting("Ratio", c.ratio, listOf("4:3", "16:9")) { onChange(c.copy(ratio = it)) }
             Text(

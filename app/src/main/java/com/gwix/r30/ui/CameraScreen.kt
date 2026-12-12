@@ -95,18 +95,6 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         camera.setLightMode(if (mode == "night" || mode == "portrait") "off" else config.lightMode)
     }
 
-    LaunchedEffect(extensionsReady, config.hdr, mode) {
-        if (extensionsReady == false && config.hdr != "off") {
-            onConfig(config.copy(hdr = "off"))
-            toast("HDR tidak tersedia pada kamera ini. Mode standar tetap aktif.")
-        } else if (extensionsReady == true && config.hdr != "off" && mode == "camera") {
-            if (!camera.enableExtension(ExtensionMode.HDR)) {
-                onConfig(config.copy(hdr = "off"))
-                toast("HDR tidak didukung oleh kamera belakang perangkat ini.")
-            }
-        }
-    }
-
     fun activateNightSight() {
         if (mode == "night") {
             camera.disableNightSight()
@@ -141,30 +129,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     }
 
     fun updateConfig(updated: CameraConfig) {
-        if (updated.hdr == config.hdr) {
-            onConfig(updated)
-        } else if (updated.hdr == "off") {
-            if (mode == "camera") camera.disableExtensions()
-            onConfig(updated)
-        } else {
-            when (extensionsReady) {
-                null -> onConfig(updated)
-                false -> {
-                    onConfig(updated.copy(hdr = "off"))
-                    toast("HDR tidak tersedia pada kamera ini.")
-                }
-                true -> {
-                    if (camera.enableExtension(ExtensionMode.HDR)) {
-                        mode = "camera"
-                        onConfig(updated)
-                        toast(if (updated.hdr == "enhanced") "HDR kamera aktif (mode OEM)." else "HDR kamera aktif.")
-                    } else {
-                        onConfig(updated.copy(hdr = "off"))
-                        toast("HDR tidak didukung oleh kamera belakang perangkat ini.")
-                    }
-                }
-            }
-        }
+        onConfig(updated)
     }
 
     fun takePhoto() {
@@ -180,6 +145,11 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     error != null -> error
                     else -> "Foto Portrait tersimpan."
                 })
+            }
+        } else if (mode == "camera" && config.hdr != "off" && !config.lightMode.equals("flash", true)) {
+            camera.captureHdr(config.hdr == "enhanced", { nightStatus = it }) { ok, error, _ ->
+                nightStatus = null
+                toast(if (ok) "Foto HDR+ disimpan" else "Gagal: " + (error ?: "unknown"))
             }
         } else {
             capture()
@@ -212,8 +182,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     flashAvailable,
                     ::updateConfig,
                     { toast("Pengaturan lanjutan belum tersedia.") },
-                    { sheet = true },
-                    { toast("HDR+ multi-frame belum tersedia pada perangkat ini. Mode HDR biasa tetap dapat digunakan jika didukung.") }
+                    { sheet = true }
                 )
             }
             Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
@@ -243,9 +212,6 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     camera.switchCamera()
                     zoom = 1f
                     if (mode == "night" || mode == "portrait") mode = "camera"
-                    if (config.hdr != "off" && extensionsReady == true) {
-                        if (!camera.enableExtension(ExtensionMode.HDR)) onConfig(config.copy(hdr = "off"))
-                    }
                     toast("Kamera diganti")
                 }, {
                     if (viewerUri == null) toast("Belum ada foto. Ambil foto dulu.") else showViewer = true

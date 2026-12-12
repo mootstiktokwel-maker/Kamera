@@ -36,6 +36,9 @@ object NightProcessor {
 
     class Frame(val jpeg: ByteArray, val rotation: Int, val crop: Rect? = null)
 
+    /** Pengaturan HDR+: ev = kompensasi eksposur yang dipakai saat frame diambil (<= 0). */
+    class HdrSettings(val ev: Float, val enhanced: Boolean)
+
     private class Luma(val w: Int, val h: Int, val v: IntArray)
 
     private val srgbToLinear = FloatArray(256) { (it / 255.0).pow(2.2).toFloat() }
@@ -54,14 +57,14 @@ object NightProcessor {
         return sum.toFloat() / max(1, luma.v.size)
     }
 
-    fun process(context: Context, frames: List<Frame>, onDone: (Uri?, String?) -> Unit) {
+    fun process(context: Context, frames: List<Frame>, hdr: HdrSettings?, onDone: (Uri?, String?) -> Unit) {
         val app = context.applicationContext
         val main = ContextCompat.getMainExecutor(app)
         worker.execute {
             var uri: Uri? = null
             var error: String? = null
             try {
-                uri = stack(app, frames)
+                uri = stack(app, frames, hdr)
             } catch (t: Throwable) {
                 Log.e(TAG, "Night stacking failed", t)
                 error = t.javaClass.simpleName + ": " + (t.message ?: "unknown")
@@ -138,7 +141,7 @@ object NightProcessor {
         return if (best < centerScore * 0.98f) intArrayOf(bx, by) else intArrayOf(cx, cy)
     }
 
-    private fun stack(context: Context, input: List<Frame>): Uri {
+    private fun stack(context: Context, input: List<Frame>, hdr: HdrSettings?): Uri {
         require(input.isNotEmpty()) { "Tidak ada frame" }
         val ref = input[0]
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -206,19 +209,22 @@ object NightProcessor {
             val outW = width - 2 * margin
             val outH = height - 2 * margin
 
-            // 2) Tone mapping menyesuaikan gelapnya foto.
-            val tone = analyseTone(frames, n)
-            val gain = tone[0]
-            val white = tone[1]
-            Log.i(TAG, "frames=$n margin=$margin gain=$gain white=$white")
-            // Strength 0 = foto sudah terang, hanya rata-rata frame (tanpa dicerahkan). Makin gelap makin kuat.
-            val strength = ((gain - 1f) / 2f).coerceIn(0f, 1f)
-            val lut = IntArray(255 * n + 1) { i ->
-                val x = i / (255.0 * n)
-                val linear = (x.pow(2.2) * gain).toFloat()
-                val mapped = linear * (1f + linear / (white * white)) / (1f + linear)
-                val bright = mapped.coerceIn(0f, 1f).toDouble().pow(1.0 / 2.4)
-                ((x * (1f - strength) + bright * strength) * 255.0 + 0.5).toInt().coerceIn(0, 255)
+            // 2) Tone mapping: Night menyesuaikan gelapnya foto, HDR+ mengembalikan eksposur frame
+            //    yang sengaja digelapkan lalu mengangkat bayangan dengan highlight tetap terjaga.
+            val lut = if (hdr != null) hdrLut(n, hdr) else {
+                val tone = analyseTone(frames, n)
+                val gain = tone[0]
+                val white = tone[1]
+                Log.i(TAG, "frames=$n margin=$margin gain=$gain white=$white")
+                // Strength 0 = foto sudah terang, hanya rata-rata frame (tanpa dicerahkan). Makin gelap makin kuat.
+                val strength = ((gain - 1f) / 2f).coerceIn(0f, 1f)
+                IntArray(255 * n + 1) { i ->
+                    val x = i / (255.0 * n)
+                    val linear = (x.pow(2.2) * gain).toFloat()
+                    val mapped = linear * (1f + linear / (white * white)) / (1f + linear)
+                    val bright = mapped.coerceIn(0f, 1f).toDouble().pow(1.0 / 2.4)
+                    ((x * (1f - strength) + bright * strength) * 255.0 + 0.5).toInt().coerceIn(0, 255)
+                }
             }
 
             // 3) Rata-rata frame per strip supaya hemat memori.
@@ -272,13 +278,31 @@ object NightProcessor {
                 }
             } else result
             val savedUri = try {
-                save(context, finalBitmap)
+                save(context, finalBitmap, if (hdr != null) "GWIX_HDR_" else "GWIX_NIGHT_")
             } finally {
                 finalBitmap.recycle()
             }
             return savedUri
         } finally {
             decoders.forEach { runCatching { it.recycle() } }
+        }
+    }
+
+    /** Kurva HDR+: kembalikan eksposur, redam highlight di atas knee, angkat bayangan. */
+    private fun hdrLut(n: Int, hdr: HdrSettings): IntArray {
+        val gain = 2.0.pow(-hdr.ev.toDouble()).toFloat()
+        val knee = 0.5f
+        val lift = if (hdr.enhanced) 0.42f else 0.26f
+        return IntArray(255 * n + 1) { i ->
+            val x = i / (255.0 * n)
+            var linear = (x.pow(2.2) * gain).toFloat()
+            if (linear > knee) {
+                val t = (linear - knee) / (1f - knee)
+                linear = knee + (1f - knee) * (1f - exp(-t * 2.0).toFloat())
+            }
+            val v = linear.coerceIn(0f, 1f).toDouble().pow(1.0 / 2.2)
+            val out = v + lift * v * (1.0 - v) * (1.0 - v)
+            (out * 255.0 + 0.5).toInt().coerceIn(0, 255)
         }
     }
 
@@ -344,11 +368,11 @@ object NightProcessor {
         return floatArrayOf(gain, white)
     }
 
-    private fun save(context: Context, bitmap: Bitmap): Uri {
+    private fun save(context: Context, bitmap: Bitmap, prefix: String): Uri {
         val values = ContentValues().apply {
             put(
                 MediaStore.MediaColumns.DISPLAY_NAME,
-                "GWIX_NIGHT_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".jpg"
+                prefix + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".jpg"
             )
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             if (Build.VERSION.SDK_INT >= 29) {

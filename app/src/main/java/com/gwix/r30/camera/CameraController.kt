@@ -264,15 +264,48 @@ class CameraController(context: Context) {
             val total = NightProcessor.framesFor(luma)
             if (luma >= 110f) {
                 // Scene sudah terang: frame uji ikut dipakai, tidak ada penambahan eksposur.
-                collectNightFrames(mutableListOf(probe), total, onProgress, done)
+                collectNightFrames(mutableListOf(probe), total, onProgress, done, null)
             } else {
                 val darkness = (1f - luma / 120f).coerceIn(0f, 1f)
                 applyNightBoost(darkness)
                 onProgress("Night Sight — menyesuaikan eksposur…")
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    collectNightFrames(mutableListOf(), total, onProgress, done)
+                    collectNightFrames(mutableListOf(), total, onProgress, done, null)
                 }, 700)
             }
+        }
+    }
+
+    /**
+     * HDR+ software: beberapa frame sengaja digelapkan (highlight aman), digabung untuk menekan noise,
+     * lalu bayangan diangkat. "Enhanced" memakai lebih banyak frame dan angkatan bayangan lebih kuat.
+     */
+    fun captureHdr(enhanced: Boolean, onProgress: (String) -> Unit, done: (Boolean, String?, android.net.Uri?) -> Unit) {
+        if (nightBusy) return
+        nightBusy = true
+        val ev = applyHdrExposure(if (enhanced) -1.5f else -1.0f)
+        val settings = NightProcessor.HdrSettings(ev, enhanced)
+        onProgress("HDR+ — tahan HP tetap diam")
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            collectNightFrames(mutableListOf(), if (enhanced) 6 else 4, onProgress, done, settings)
+        }, if (ev < 0f) 400L else 0L)
+    }
+
+    /** Return EV yang benar-benar terpasang (<= 0). */
+    private fun applyHdrExposure(targetEv: Float): Float {
+        return try {
+            val info = controller.cameraInfo
+            val control = controller.cameraControl
+            if (info == null || control == null) return 0f
+            val exposure = info.exposureState
+            val step = exposure.exposureCompensationStep.toFloat()
+            if (!exposure.isExposureCompensationSupported || step <= 0f || exposure.exposureCompensationRange.lower >= 0) return 0f
+            val index = Math.round(targetEv / step).coerceIn(exposure.exposureCompensationRange.lower, 0)
+            control.setExposureCompensationIndex(index)
+            index * step
+        } catch (error: Throwable) {
+            Log.w("GwixCamera", "HDR exposure bracket failed", error)
+            0f
         }
     }
 
@@ -313,12 +346,14 @@ class CameraController(context: Context) {
         frames: MutableList<NightProcessor.Frame>,
         total: Int,
         onProgress: (String) -> Unit,
-        done: (Boolean, String?, android.net.Uri?) -> Unit
+        done: (Boolean, String?, android.net.Uri?) -> Unit,
+        hdr: NightProcessor.HdrSettings?
     ) {
+        val label = if (hdr != null) "HDR+" else "Night Sight"
         if (frames.size >= total) {
             clearNightBoost()
-            onProgress("Memproses Night Sight…")
-            NightProcessor.process(appContext, frames) { uri, error ->
+            onProgress("Memproses " + label + "…")
+            NightProcessor.process(appContext, frames, hdr) { uri, error ->
                 if (uri != null) finishNight(done, true, null, uri)
                 else finishNight(done, false, error ?: "unknown", null)
             }
@@ -327,12 +362,12 @@ class CameraController(context: Context) {
         grabFrame { frame, error ->
             if (frame == null) {
                 if (frames.isEmpty()) finishNight(done, false, error ?: "Frame tidak terbaca", null)
-                else collectNightFrames(frames, frames.size, onProgress, done) // pakai yang sudah ada
+                else collectNightFrames(frames, frames.size, onProgress, done, hdr) // pakai yang sudah ada
                 return@grabFrame
             }
             frames.add(frame)
-            onProgress("Night Sight " + frames.size + "/" + total + " — tahan HP tetap diam")
-            collectNightFrames(frames, total, onProgress, done)
+            onProgress(label + " " + frames.size + "/" + total + " — tahan HP tetap diam")
+            collectNightFrames(frames, total, onProgress, done, hdr)
         }
     }
 
