@@ -43,6 +43,14 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         }
     }
 
+    LaunchedEffect(extensionsReady) {
+        when (extensionsReady) {
+            true -> toast(camera.extensionDiagnostics())
+            false -> toast("Diagnosa Extensions gagal. Cek Logcat dengan tag GwixCamera.")
+            null -> Unit
+        }
+    }
+
     LaunchedEffect(config.lightMode, mode) {
         camera.setLightMode(if (mode == "night" || mode == "portrait") "off" else config.lightMode)
     }
