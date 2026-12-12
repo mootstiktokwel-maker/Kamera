@@ -42,9 +42,9 @@ fun QuickSettingsPanel(
                 onHdrPlusInfo()
             }
             RowSetting("Timer", c.timer, listOf("off", "3", "10")) { onChange(c.copy(timer = it)) }
-            RowSetting("Ratio", c.ratio, listOf("4:3", "16:9", "full")) { onChange(c.copy(ratio = it)) }
+            RowSetting("Ratio", c.ratio, listOf("4:3", "16:9")) { onChange(c.copy(ratio = it)) }
             Text(
-                "Pilihan rasio saat ini mengatur bidang preview. Rasio file foto belum dipotong mengikuti pilihan.",
+                "Rasio berlaku untuk preview dan hasil foto.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

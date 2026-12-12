@@ -10,6 +10,7 @@ import android.util.Range
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.ImageCapture
@@ -358,6 +359,16 @@ class CameraController(context: Context) {
             runCatching { controller.enableTorch(false) }
                 .onFailure { Log.w("GwixCamera", "Could not switch torch off", it) }
         }
+    }
+
+    /** Rasio foto dan preview: "4:3" atau "16:9" (nilai lama "full" diperlakukan sebagai 16:9). */
+    fun setRatio(ratio: String) {
+        val aspect = if (ratio == "4:3") AspectRatio.RATIO_4_3 else AspectRatio.RATIO_16_9
+        runCatching {
+            val size = androidx.camera.view.CameraController.OutputSize(aspect)
+            controller.previewTargetSize = size
+            controller.imageCaptureTargetSize = size
+        }.onFailure { Log.e("GwixCamera", "Unable to set ratio " + ratio, it) }
     }
 
     fun setZoom(value: Float) {

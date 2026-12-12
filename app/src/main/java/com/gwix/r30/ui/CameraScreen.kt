@@ -52,6 +52,10 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         }
     }
 
+    LaunchedEffect(config.ratio) {
+        camera.setRatio(config.ratio)
+    }
+
     LaunchedEffect(config.lightMode, mode) {
         camera.setLightMode(if (mode == "night" || mode == "portrait") "off" else config.lightMode)
     }
@@ -152,16 +156,10 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
             PreviewView(ctx).apply {
                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                 controller = camera.controller
-                scaleType = when (config.ratio) {
-                    "16:9", "full" -> PreviewView.ScaleType.FILL_CENTER
-                    else -> PreviewView.ScaleType.FIT_CENTER
-                }
+                scaleType = PreviewView.ScaleType.FIT_CENTER
             }
         }, update = { view ->
-            view.scaleType = when (config.ratio) {
-                "16:9", "full" -> PreviewView.ScaleType.FILL_CENTER
-                else -> PreviewView.ScaleType.FIT_CENTER
-            }
+            view.scaleType = PreviewView.ScaleType.FIT_CENTER
         }, modifier = Modifier.fillMaxSize())
 
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
