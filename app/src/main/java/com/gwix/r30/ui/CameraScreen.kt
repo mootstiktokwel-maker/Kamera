@@ -84,11 +84,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     }
 
     LaunchedEffect(extensionsReady) {
-        when (extensionsReady) {
-            true -> toast(camera.extensionDiagnostics())
-            false -> toast("Diagnosa Extensions gagal. Cek Logcat dengan tag GwixCamera.")
-            null -> Unit
-        }
+        if (extensionsReady == true) camera.extensionDiagnostics() // hanya ke Logcat
     }
 
     LaunchedEffect(config.ratio) {
@@ -121,11 +117,11 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         when (camera.enableNightSight(config.nightExposure.coerceAtLeast(2))) {
             NightSightResult.OEM_EXTENSION -> {
                 mode = "night"
-                toast("Night Sight aktif. Tahan HP tetap stabil saat memotret.")
+                toast("Night Sight aktif")
             }
             NightSightResult.EXPOSURE_FALLBACK -> {
                 mode = "night"
-                toast("Night Sight multi-frame aktif. Makin gelap, makin lama. Tahan HP tetap stabil.")
+                toast("Night Sight aktif")
             }
             NightSightResult.UNAVAILABLE -> {
                 mode = "camera"

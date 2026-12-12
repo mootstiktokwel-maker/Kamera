@@ -211,11 +211,14 @@ object NightProcessor {
             val gain = tone[0]
             val white = tone[1]
             Log.i(TAG, "frames=$n margin=$margin gain=$gain white=$white")
+            // Strength 0 = foto sudah terang, hanya rata-rata frame (tanpa dicerahkan). Makin gelap makin kuat.
+            val strength = ((gain - 1f) / 2f).coerceIn(0f, 1f)
             val lut = IntArray(255 * n + 1) { i ->
                 val x = i / (255.0 * n)
                 val linear = (x.pow(2.2) * gain).toFloat()
                 val mapped = linear * (1f + linear / (white * white)) / (1f + linear)
-                (mapped.coerceIn(0f, 1f).toDouble().pow(1.0 / 2.4) * 255.0 + 0.5).toInt().coerceIn(0, 255)
+                val bright = mapped.coerceIn(0f, 1f).toDouble().pow(1.0 / 2.4)
+                ((x * (1f - strength) + bright * strength) * 255.0 + 0.5).toInt().coerceIn(0, 255)
             }
 
             // 3) Rata-rata frame per strip supaya hemat memori.
