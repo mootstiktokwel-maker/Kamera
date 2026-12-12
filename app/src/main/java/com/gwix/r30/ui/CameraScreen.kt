@@ -2,20 +2,33 @@ package com.gwix.r30.ui
 
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.view.PreviewView
+import android.content.Intent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.gwix.r30.camera.CameraController
 import com.gwix.r30.camera.NightSightResult
+import com.gwix.r30.camera.PhotoThumbs
 import com.gwix.r30.model.CameraConfig
 import com.gwix.r30.ui.components.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: CameraController, flash: Boolean,
@@ -31,6 +44,31 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     var flashAvailable by remember { mutableStateOf(flash) }
     var nightStatus by remember { mutableStateOf<String?>(null) }
     val owner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    var thumb by remember { mutableStateOf<ImageBitmap?>(null) }
+    var viewerUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var showViewer by remember { mutableStateOf(false) }
+    var viewerImage by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    // Thumbnail foto terakhir (juga dimuat saat app dibuka dari foto sebelumnya).
+    LaunchedEffect(camera.photoVersion) {
+        val loaded = withContext(Dispatchers.IO) {
+            val uri = camera.lastPhoto ?: PhotoThumbs.latestUri(context)
+            if (uri == null) null else PhotoThumbs.load(context, uri, 256)?.let { uri to it }
+        }
+        if (loaded != null) {
+            viewerUri = loaded.first
+            thumb = loaded.second.asImageBitmap()
+        }
+    }
+
+    LaunchedEffect(showViewer, viewerUri) {
+        viewerImage = null
+        val uri = viewerUri
+        if (showViewer && uri != null) {
+            viewerImage = withContext(Dispatchers.IO) { PhotoThumbs.load(context, uri, 2048) }?.asImageBitmap()
+        }
+    }
 
     LaunchedEffect(camera, owner) {
         camera.controller.bindToLifecycle(owner)
@@ -213,8 +251,8 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     }
                     toast("Kamera diganti")
                 }, {
-                    toast("Thumbnail belum tersedia. Foto tersimpan di Galeri > Pictures/GwixR30.")
-                })
+                    if (viewerUri == null) toast("Belum ada foto. Ambil foto dulu.") else showViewer = true
+                }, thumbnail = thumb)
                 ModeSelector(mode) {
                     when (it) {
                         "camera" -> {
@@ -241,6 +279,41 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     countdown = 0
                     takePhoto()
                 } else countdown--
+            }
+        }
+    }
+    if (showViewer) {
+        Dialog(
+            onDismissRequest = { showViewer = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                viewerImage?.let {
+                    Image(
+                        bitmap = it,
+                        contentDescription = "Foto terakhir",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().align(androidx.compose.ui.Alignment.TopCenter).padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(onClick = { showViewer = false }) { Text("Tutup") }
+                    Button(onClick = {
+                        val uri = viewerUri
+                        if (uri != null) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW)
+                                        .setDataAndType(uri, "image/*")
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.onFailure { toast("Tidak ada aplikasi Galeri untuk membuka foto.") }
+                        }
+                    }) { Text("Buka di Galeri") }
+                }
             }
         }
     }

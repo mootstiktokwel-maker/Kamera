@@ -24,6 +24,10 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.video.AudioConfig
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.util.Consumer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -41,6 +45,17 @@ class CameraController(context: Context) {
         setEnabledUseCases(LifecycleCameraController.IMAGE_CAPTURE or LifecycleCameraController.VIDEO_CAPTURE)
         imageCaptureMode = ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
         imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
+    }
+
+    /** Foto terakhir yang diambil di sesi ini; photoVersion naik tiap ada foto baru/berubah. */
+    var lastPhoto by mutableStateOf<android.net.Uri?>(null)
+        private set
+    var photoVersion by mutableIntStateOf(0)
+        private set
+
+    private fun photoChanged(uri: android.net.Uri?) {
+        if (uri != null) lastPhoto = uri
+        photoVersion++
     }
 
     private var front = false
@@ -251,6 +266,7 @@ class CameraController(context: Context) {
 
     private fun finishNight(done: (Boolean, String?, android.net.Uri?) -> Unit, ok: Boolean, error: String?, uri: android.net.Uri?) {
         nightBusy = false
+        if (ok) photoChanged(uri)
         done(ok, error, uri)
     }
 
@@ -432,6 +448,7 @@ class CameraController(context: Context) {
                 object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                         MediaStoreSaver.publish(appContext, result.savedUri)
+                        photoChanged(result.savedUri)
                         done(true, null, result.savedUri)
                     }
                     override fun onError(error: ImageCaptureException) {
@@ -457,6 +474,7 @@ class CameraController(context: Context) {
                 return@capture
             }
             PortraitProcessor.process(appContext, uri) { processed ->
+                photoChanged(uri)
                 if (processed) {
                     done(true, null, uri)
                 } else {
