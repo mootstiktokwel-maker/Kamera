@@ -6,7 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -15,7 +15,13 @@ import androidx.compose.ui.unit.dp
 private val GwixBlue = Color(0xFF64D8FF)
 
 @Composable
-fun TopBarComponent(night: Boolean, onNightToggle: () -> Unit, onSettings: () -> Unit) {
+fun TopBarComponent(
+    night: Boolean,
+    onNightToggle: () -> Unit,
+    onSettings: () -> Unit,
+    onQuickSettings: () -> Unit
+) {
+    var settingsExpanded by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(20.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -31,9 +37,25 @@ fun TopBarComponent(night: Boolean, onNightToggle: () -> Unit, onSettings: () ->
                 )
             }
         }
-        Text("⌄", style = MaterialTheme.typography.headlineMedium, color = Color.White)
-        IconButton(onClick = onSettings) {
-            Icon(Icons.Default.MoreHoriz, contentDescription = "Menu pengaturan", tint = GwixBlue)
+        Box {
+            TextButton(onClick = { settingsExpanded = true }) {
+                Text("⌄", style = MaterialTheme.typography.headlineMedium, color = Color.White)
+            }
+            DropdownMenu(
+                expanded = settingsExpanded,
+                onDismissRequest = { settingsExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Settings") },
+                    onClick = {
+                        settingsExpanded = false
+                        onSettings()
+                    }
+                )
+            }
+        }
+        IconButton(onClick = onQuickSettings) {
+            Icon(Icons.Default.MoreHoriz, contentDescription = "Pengaturan cepat", tint = GwixBlue)
         }
     }
 }
