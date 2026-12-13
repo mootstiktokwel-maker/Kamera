@@ -175,12 +175,12 @@ class CameraController(context: Context) {
         }
         val nextFront = facing == CameraCharacteristics.LENS_FACING_FRONT
         val nextSelector = selectorForCameraId(id)
+        controller.cameraSelector = nextSelector
         selectedCameraId = id
         front = nextFront
         cameraSelectionVersion++
         nightOemActive = false
         portraitExtensionActive = false
-        controller.cameraSelector = nextSelector
         controller.imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
         runCatching { controller.enableTorch(false) }
         cameraPrefs.edit().putString("camera_id", id).apply()
@@ -190,13 +190,13 @@ class CameraController(context: Context) {
     }
 
     fun resetCameraSelection() {
+        controller.cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
         selectedCameraId = null
         front = false
         cameraSelectionVersion++
         nightOemActive = false
         portraitExtensionActive = false
         cameraPrefs.edit().remove("camera_id").apply()
-        controller.cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
         controller.imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
         runCatching { controller.enableTorch(false) }
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
@@ -205,6 +205,7 @@ class CameraController(context: Context) {
     }
 
     fun setExposureCompensationIndex(index: Int): Boolean {
+        if (front) return false
         return try {
             val control = controller.cameraControl ?: return false
             val state = controller.cameraInfo?.exposureState ?: return false
@@ -262,7 +263,7 @@ class CameraController(context: Context) {
     fun applySavedCameraTuning() {
         val state = controller.cameraInfo?.exposureState
         val savedExposure = cameraPrefs.getInt("exposure_index", 0)
-        if (state != null && controller.cameraControl != null) {
+        if (!front && state != null && controller.cameraControl != null) {
             val safe = savedExposure.coerceIn(state.exposureCompensationRange.lower, state.exposureCompensationRange.upper)
             runCatching { controller.cameraControl?.setExposureCompensationIndex(safe) }
                 .onFailure { Log.w("GwixCamera", "Saved exposure setting could not be restored", it) }
