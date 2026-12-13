@@ -286,7 +286,6 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         }
         if (showSettings) {
             SettingsScreen(
-                config = config,
                 hdrMode = hdrMode,
                 camera = camera,
                 onHdrModeChange = { selected ->
