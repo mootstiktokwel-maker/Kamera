@@ -33,7 +33,7 @@ data class DeviceCameraProfile(
  * These indicators report advertised hardware/API support. A supported item does
  * not imply that the current still-photo pipeline is already using that control.
  */
-object CameraCapabilitiesReader {
+object DeviceCameraProfileReader {
     fun read(context: Context): DeviceCameraProfile {
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val cameraId = manager.cameraIdList.firstOrNull { id ->
@@ -51,7 +51,7 @@ object CameraCapabilitiesReader {
 
         fun hasCapability(value: Int) = available.contains(value)
         fun modes(values: IntArray?, names: Map<Int, String>): String {
-            if (values.isNullOrEmpty()) return "Not reported by camera"
+            if (values == null || values.isEmpty()) return "Not reported by camera"
             return values.map { names[it] ?: "Mode $it" }.distinct().joinToString(", ")
         }
 
@@ -114,7 +114,7 @@ object CameraCapabilitiesReader {
             CameraCapabilityItem(
                 "Noise reduction",
                 when {
-                    nrModes.isNullOrEmpty() -> CapabilityStatus.UNSUPPORTED
+                    nrModes == null || nrModes.isEmpty() -> CapabilityStatus.UNSUPPORTED
                     nrModes.contains(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY) -> CapabilityStatus.SUPPORTED
                     else -> CapabilityStatus.PARTIAL
                 },
@@ -129,7 +129,7 @@ object CameraCapabilitiesReader {
             CameraCapabilityItem(
                 "Edge enhancement / detail",
                 when {
-                    edgeModes.isNullOrEmpty() -> CapabilityStatus.UNSUPPORTED
+                    edgeModes == null || edgeModes.isEmpty() -> CapabilityStatus.UNSUPPORTED
                     edgeModes.contains(CameraMetadata.EDGE_MODE_HIGH_QUALITY) -> CapabilityStatus.SUPPORTED
                     else -> CapabilityStatus.PARTIAL
                 },
@@ -169,7 +169,7 @@ object CameraCapabilitiesReader {
             ),
             CameraCapabilityItem(
                 "Built-in scene modes",
-                if (sceneModes.isNullOrEmpty() ||
+                if (sceneModes == null || sceneModes.isEmpty() ||
                     sceneModes.contentEquals(intArrayOf(CameraMetadata.CONTROL_SCENE_MODE_DISABLED)))
                     CapabilityStatus.UNSUPPORTED else CapabilityStatus.PARTIAL,
                 if (sceneModes.isNullOrEmpty()) "Scene modes are not reported."
