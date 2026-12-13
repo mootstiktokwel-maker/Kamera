@@ -64,6 +64,7 @@ class CameraController(context: Context) {
     }
 
     private var front = false
+    val isFrontCamera: Boolean get() = front
     private val appContext = context.applicationContext
     private var recording: Recording? = null
     private var extensionsManager: ExtensionsManager? = null
