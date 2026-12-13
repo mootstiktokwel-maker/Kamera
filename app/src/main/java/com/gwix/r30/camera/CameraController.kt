@@ -191,8 +191,8 @@ class CameraController(context: Context) {
         require(invalidIds.isEmpty()) {
             "Camera ID ${invalidIds.joinToString(", ")} tidak tersedia. ID perangkat: ${manager.cameraIdList.joinToString(", ")}"
         }
-        cameraPrefs.edit().putString("camera_id_list", ids.joinToString(",")).apply()
         selectCameraId(ids.first()).getOrThrow()
+        cameraPrefs.edit().putString("camera_id_list", ids.joinToString(",")).apply()
         ids
     }
 
@@ -236,7 +236,7 @@ class CameraController(context: Context) {
         cameraSelectionVersion++
         nightOemActive = false
         portraitExtensionActive = false
-        cameraPrefs.edit().remove("camera_id").apply()
+        cameraPrefs.edit().remove("camera_id").remove("camera_id_list").apply()
         controller.imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
         runCatching { controller.enableTorch(false) }
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
