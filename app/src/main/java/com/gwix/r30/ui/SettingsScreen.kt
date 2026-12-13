@@ -195,88 +195,57 @@ private fun CameraSettingsContent(
     toast: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val choices = remember { readCameraChoices(context).filter { it.facing == "BACK" || it.facing == "FRONT" } }
-    val activeId = camera.activeCameraId()
-    var manualCameraId by remember { mutableStateOf(activeId.orEmpty()) }
-    LaunchedEffect(activeId) { manualCameraId = activeId.orEmpty() }
+    val prefs = remember { context.getSharedPreferences("gwix_camera_settings", Context.MODE_PRIVATE) }
+    val availableIds = remember { readCameraChoices(context).map { it.id } }
+    var manualCameraIds by remember {
+        mutableStateOf(prefs.getString("camera_id_list", camera.activeCameraId().orEmpty()) ?: "")
+    }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("Pilih Camera ID dari daftar atau masukkan ID sistem secara manual.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SettingsGroupTitle("CAMERA ID")
+        Text(
+            "Masukkan daftar Camera ID yang ingin digunakan. Pisahkan setiap ID dengan koma, seperti aplikasi LMC.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         OutlinedTextField(
-            value = manualCameraId,
-            onValueChange = { manualCameraId = it },
+            value = manualCameraIds,
+            onValueChange = { manualCameraIds = it },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Custom Camera ID") },
-            placeholder = { Text("Contoh: 0 atau 1") },
+            label = { Text("Camera ID") },
+            placeholder = { Text("Contoh: 0,1,2,3") },
+            supportingText = { Text("ID tersedia di perangkat: ${availableIds.joinToString(", ").ifBlank { "Tidak terdeteksi" }}") },
             singleLine = true,
             enabled = !isRecording
         )
-        OutlinedButton(
+        Button(
             onClick = {
-                val id = manualCameraId.trim()
-                if (id.isEmpty()) {
-                    toast("Masukkan Camera ID terlebih dahulu.")
-                } else {
-                    camera.selectCameraId(id)
-                        .onSuccess {
-                            manualCameraId = id
-                            onChanged()
-                            toast("Custom Camera ID $id berhasil diterapkan.")
-                        }
-                        .onFailure { toast(it.message ?: "Camera ID tidak bisa digunakan.") }
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !isRecording && manualCameraId.isNotBlank()
-        ) { Text("Terapkan Camera ID") }
-        if (isRecording) {
-            Text("Hentikan rekaman sebelum mengganti Camera ID agar sesi video tidak terputus.", color = MaterialTheme.colorScheme.tertiary)
-        }
-        OutlinedButton(
-            onClick = {
-                camera.resetCameraSelection()
-                onChanged()
-                toast("Pilihan kamera dikembalikan ke otomatis.")
-            },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !isRecording
-        ) { Text("Gunakan kamera otomatis (belakang)") }
-        choices.forEach { choice ->
-            val selected = choice.id == activeId
-            Card(
-                modifier = Modifier.fillMaxWidth().clickable(enabled = !isRecording) {
-                    camera.selectCameraId(choice.id)
-                        .onSuccess {
-                            onChanged()
-                            toast("Camera ID ${choice.id} dipilih.")
-                        }
-                        .onFailure { toast(it.message ?: "Kamera tidak bisa dipilih.") }
-                },
-                colors = CardDefaults.cardColors(
-                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
-                )
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Camera ID ${choice.id} · ${choice.facing}", fontWeight = FontWeight.SemiBold)
-                            Text(choice.label, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Text(if (selected) "✓ AKTIF" else "PILIH", color = MaterialTheme.colorScheme.primary)
+                camera.setCustomCameraIdList(manualCameraIds)
+                    .onSuccess { ids ->
+                        manualCameraIds = ids.joinToString(",")
+                        onChanged()
+                        toast("Daftar Camera ID diterapkan: ${ids.joinToString(",")}")
                     }
-                    Text(choice.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Hardware: ${choice.hardware}  •  RAW: ${choice.rawDetails}", style = MaterialTheme.typography.bodySmall)
-                }
+                    .onFailure { toast(it.message ?: "Daftar Camera ID tidak valid.") }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isRecording && manualCameraIds.isNotBlank()
+        ) { Text("Terapkan daftar Camera ID") }
+        if (isRecording) Text("Hentikan rekaman sebelum mengganti daftar kamera.", color = MaterialTheme.colorScheme.tertiary)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            shape = MaterialTheme.shapes.large
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Cara kerja", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    "Semua ID diperiksa ke Camera2. ID pertama langsung diaktifkan; tombol ganti kamera berpindah ke ID berikutnya dalam daftar. Daftar disimpan di perangkat.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
-        Text(
-            "Daftar berisi Camera ID yang diekspos Android. Beberapa lensa fisik dapat dikelompokkan di bawah satu ID oleh HAL perangkat. Informasi RAW di sini menunjukkan dukungan dan ukuran yang dilaporkan; pengambilan DNG belum diaktifkan melalui halaman ini.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (choices.isEmpty()) Text("Tidak ada Camera ID yang dapat dibaca.", color = MaterialTheme.colorScheme.error)
     }
 }
 
