@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.gwix.r30.camera.CameraCapabilitiesReader
 import com.gwix.r30.camera.CapabilityStatus
@@ -28,6 +29,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun DeviceProfileDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
     var profile by remember { mutableStateOf<DeviceCameraProfile?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -35,7 +37,7 @@ fun DeviceProfileDialog(onDismiss: () -> Unit) {
     LaunchedEffect(Unit) {
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                CameraCapabilitiesReader.read(androidx.compose.ui.platform.LocalContext.current)
+                CameraCapabilitiesReader.read(context)
             }
         }
         result.onSuccess { profile = it }.onFailure {
