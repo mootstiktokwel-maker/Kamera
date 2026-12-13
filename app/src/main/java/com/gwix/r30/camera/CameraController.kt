@@ -69,6 +69,8 @@ class CameraController(context: Context) {
     val isFrontCamera: Boolean get() = front
     private val appContext = context.applicationContext
     private val cameraPrefs = appContext.getSharedPreferences("gwix_camera_settings", Context.MODE_PRIVATE)
+    var cameraSelectionVersion by mutableIntStateOf(0)
+        private set
     private var selectedCameraId: String? = cameraPrefs.getString("camera_id", null)?.takeIf { saved ->
         runCatching {
             val manager = appContext.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
@@ -175,6 +177,7 @@ class CameraController(context: Context) {
         val nextSelector = selectorForCameraId(id)
         selectedCameraId = id
         front = nextFront
+        cameraSelectionVersion++
         nightOemActive = false
         portraitExtensionActive = false
         controller.cameraSelector = nextSelector
@@ -189,6 +192,7 @@ class CameraController(context: Context) {
     fun resetCameraSelection() {
         selectedCameraId = null
         front = false
+        cameraSelectionVersion++
         nightOemActive = false
         portraitExtensionActive = false
         cameraPrefs.edit().remove("camera_id").apply()
