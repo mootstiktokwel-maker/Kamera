@@ -197,11 +197,40 @@ private fun CameraSettingsContent(
     val context = LocalContext.current
     val choices = remember { readCameraChoices(context).filter { it.facing == "BACK" || it.facing == "FRONT" } }
     val activeId = camera.activeCameraId()
+    var manualCameraId by remember { mutableStateOf(activeId.orEmpty()) }
+    LaunchedEffect(activeId) { manualCameraId = activeId.orEmpty() }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Pilih Camera ID yang ingin digunakan GWIX.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Pilih Camera ID dari daftar atau masukkan ID sistem secara manual.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(
+            value = manualCameraId,
+            onValueChange = { manualCameraId = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Custom Camera ID") },
+            placeholder = { Text("Contoh: 0 atau 1") },
+            singleLine = true,
+            enabled = !isRecording
+        )
+        OutlinedButton(
+            onClick = {
+                val id = manualCameraId.trim()
+                if (id.isEmpty()) {
+                    toast("Masukkan Camera ID terlebih dahulu.")
+                } else {
+                    camera.selectCameraId(id)
+                        .onSuccess {
+                            manualCameraId = id
+                            onChanged()
+                            toast("Custom Camera ID $id berhasil diterapkan.")
+                        }
+                        .onFailure { toast(it.message ?: "Camera ID tidak bisa digunakan.") }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isRecording && manualCameraId.isNotBlank()
+        ) { Text("Terapkan Camera ID") }
         if (isRecording) {
             Text("Hentikan rekaman sebelum mengganti Camera ID agar sesi video tidak terputus.", color = MaterialTheme.colorScheme.tertiary)
         }
