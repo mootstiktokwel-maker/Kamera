@@ -56,6 +56,12 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                 .getString("hdr_mode", config.hdr) ?: config.hdr
         )
     }
+    var shutterSoundEnabled by remember {
+        mutableStateOf(
+            context.getSharedPreferences("gwix_camera_settings", 0)
+                .getBoolean("shutter_sound_enabled", true)
+        )
+    }
     val shutterSound = remember { ShutterSound(context) }
     DisposableEffect(shutterSound) { onDispose { shutterSound.release() } }
     var thumb by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -166,7 +172,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
 
     fun takePhoto() {
         // Suara jepretan hanya untuk foto (Camera/HDR+, Portrait, Night); tidak diulang saat burst masih berjalan. Video tanpa suara.
-        if (!camera.isBusy) shutterSound.play()
+        if (!camera.isBusy && shutterSoundEnabled) shutterSound.play()
         if (mode == "night") {
             camera.captureNight({ nightStatus = it }) { ok, error, _ ->
                 nightStatus = null
@@ -288,6 +294,17 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     updateConfig(config.copy(hdr = selected))
                 },
                 onCompatibility = { showDeviceProfile = true },
+                onOpenConfigs = {
+                    showSettings = false
+                    sheet = true
+                },
+                shutterSoundEnabled = shutterSoundEnabled,
+                onShutterSoundChange = { enabled ->
+                    shutterSoundEnabled = enabled
+                    context.getSharedPreferences("gwix_camera_settings", 0).edit()
+                        .putBoolean("shutter_sound_enabled", enabled)
+                        .apply()
+                },
                 onClose = { showSettings = false },
                 toast = toast
             )
