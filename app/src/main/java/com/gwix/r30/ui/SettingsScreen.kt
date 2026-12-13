@@ -26,6 +26,7 @@ private enum class SettingsPage(val title: String) {
     HOME("Settings"),
     CAMERA("Camera Settings"),
     PROCESSING("Processing & Tuning"),
+    GENERAL("General Settings"),
     ABOUT("About GWIX R30")
 }
 
@@ -47,6 +48,9 @@ fun SettingsScreen(
     camera: CameraController,
     onHdrModeChange: (String) -> Unit,
     onCompatibility: () -> Unit,
+    onOpenConfigs: () -> Unit,
+    shutterSoundEnabled: Boolean,
+    onShutterSoundChange: (Boolean) -> Unit,
     onClose: () -> Unit,
     toast: (String) -> Unit
 ) {
@@ -73,6 +77,8 @@ fun SettingsScreen(
                 openCamera = { page = SettingsPage.CAMERA },
                 openProcessing = { page = SettingsPage.PROCESSING },
                 openCompatibility = onCompatibility,
+                openConfigs = onOpenConfigs,
+                openGeneral = { page = SettingsPage.GENERAL },
                 openAbout = { page = SettingsPage.ABOUT }
             )
             SettingsPage.CAMERA -> CameraSettingsContent(
@@ -87,6 +93,10 @@ fun SettingsScreen(
                 refreshKey = cameraRefresh,
                 toast = toast
             )
+            SettingsPage.GENERAL -> GeneralSettingsContent(
+                shutterSoundEnabled = shutterSoundEnabled,
+                onShutterSoundChange = onShutterSoundChange
+            )
             SettingsPage.ABOUT -> AboutContent()
         }
     }
@@ -97,6 +107,8 @@ private fun SettingsHome(
     openCamera: () -> Unit,
     openProcessing: () -> Unit,
     openCompatibility: () -> Unit,
+    openConfigs: () -> Unit,
+    openGeneral: () -> Unit,
     openAbout: () -> Unit
 ) {
     Column(
@@ -109,8 +121,10 @@ private fun SettingsHome(
         Spacer(Modifier.height(4.dp))
         Text("PHOTO PROCESSING", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         SettingsTile("Processing & Tuning", "HDR, exposure, noise reduction, detail, dan AWB", "⚙", openProcessing)
+        SettingsTile("Config Settings", "Pilih, impor, dan kelola profil konfigurasi", "▤", openConfigs)
         Spacer(Modifier.height(4.dp))
-        Text("INFORMATION", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Text("APP", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        SettingsTile("General Settings", "Preferensi suara shutter dan perilaku aplikasi", "⚙", openGeneral)
         SettingsTile("About GWIX R30", "Versi aplikasi dan informasi pengembang", "ⓘ", openAbout)
     }
 }
@@ -426,6 +440,35 @@ private fun ModePicker(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GeneralSettingsContent(
+    shutterSoundEnabled: Boolean,
+    onShutterSoundChange: (Boolean) -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Row(
+                Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Shutter sound", fontWeight = FontWeight.SemiBold)
+                    Text("Putar suara saat mengambil foto.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = shutterSoundEnabled, onCheckedChange = onShutterSoundChange)
+            }
+        }
+        Text(
+            "Preferensi ini hanya mengatur suara shutter aplikasi. Suara sistem atau kebijakan perangkat dapat tetap berlaku.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
