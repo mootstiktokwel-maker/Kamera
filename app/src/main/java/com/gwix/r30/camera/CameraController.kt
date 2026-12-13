@@ -2,6 +2,10 @@ package com.gwix.r30.camera
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
 import android.hardware.camera2.CameraCharacteristics
@@ -29,6 +33,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.util.Consumer
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -277,23 +282,28 @@ class CameraController(context: Context) {
             val luma = stats.mean
             // EV capture: negatif jika ada sumber cahaya yang hampir clip (lampu), supaya tidak meledak di frame mentah.
             val evTarget = nightEvFor(stats)
-            // EV negatif = frame lebih gelap dan lebih noisy, jadi tambah jumlah frame untuk menebus.
-            val extraFrames = if (evTarget <= -1f) 2 else 0
-            val total = minOf(12, NightProcessor.framesFor(luma) + extraFrames)
+            val plan = createNightPlan(stats)
+            // Scene normal cukup tiga sampel; scene gelap mengikuti rencana eksposur dan dibatasi agar tidak terlalu lama.
+            val total = when (plan.level) {
+                DarknessLevel.NORMAL -> 3
+                DarknessLevel.LOW -> plan.frames.coerceIn(6, 8)
+                DarknessLevel.DARK, DarknessLevel.VERY_DARK -> plan.frames.coerceIn(8, 10)
+            }
             Log.i(
                 "GwixCamera",
                 "night probe: mean=" + Math.round(luma) + " clip%=" + Math.round(stats.clipFrac * 10000f) / 100f +
-                    " p99=" + stats.p99 + " evTarget=" + evTarget + " frames=" + total
+                    " p99=" + stats.p99 + " evTarget=" + evTarget + " level=" + plan.level +
+                    " exposureNs=" + plan.exposureNs + " iso=" + plan.iso + " frames=" + total
             )
             if (luma >= 110f && evTarget >= 0f) {
                 // Scene sudah terang: frame uji ikut dipakai, tidak ada penambahan eksposur.
-                collectNightFrames(mutableListOf(probe), total, onProgress, done, null)
+                collectNightFrames(mutableListOf(probe), total, onProgress, done, null, plan)
             } else {
                 val darkness = (1f - luma / 120f).coerceIn(0f, 1f)
                 applyNightBoost(darkness, evTarget)
                 onProgress("Night Sight — menyesuaikan eksposur…")
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    collectNightFrames(mutableListOf(), total, onProgress, done, null)
+                    collectNightFrames(mutableListOf(), total, onProgress, done, null, plan)
                 }, 700)
             }
         }
@@ -400,6 +410,95 @@ class CameraController(context: Context) {
         return 0.8f * darkness
     }
 
+    /**
+     * Gunakan statistik JPEG probe untuk mengklasifikasikan gelapnya scene, lalu ambil batas
+     * exposure/ISO perangkat untuk menyusun rencana burst. CameraX tetap mengatur sesi capture;
+     * rencana ini menentukan jumlah frame dan bobot noise untuk merger software.
+     */
+    private fun createNightPlan(stats: NightProcessor.NightStats): NightPlan {
+        val mean = stats.mean.coerceAtLeast(1f)
+        val level = when {
+            mean < 24f -> DarknessLevel.VERY_DARK
+            mean < 50f -> DarknessLevel.DARK
+            mean < 90f -> DarknessLevel.LOW
+            else -> DarknessLevel.NORMAL
+        }
+        val reading = LightReading(level, 0f, (118.0 / mean).coerceIn(0.5, 30.0))
+        return try {
+            val manager = appContext.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+            val facing = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+            val id = manager.cameraIdList.firstOrNull {
+                manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == facing
+            } ?: error("Kamera tidak ditemukan")
+            val chars = manager.getCameraCharacteristics(id)
+            if (chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) == null ||
+                chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) == null) {
+                error("Rentang exposure/ISO tidak tersedia")
+            }
+            NightPlanner(chars).plan(reading, 0.05f)
+        } catch (error: Throwable) {
+            Log.w("GwixCamera", "Night planner memakai parameter aman cadangan", error)
+            NightPlan(level, NightProcessor.framesFor(mean).coerceIn(6, 10), 33_333_333L, 400, 1f, false)
+        }
+    }
+
+    /** Simpan JPEG hasil YUV merger dan pertahankan orientasi yang dilaporkan CameraX. */
+    private fun saveNightJpeg(
+        jpeg: ByteArray,
+        rotation: Int,
+        done: (Boolean, String?, android.net.Uri?) -> Unit
+    ) {
+        try {
+            val finalBytes = if (rotation % 360 != 0) {
+                val source = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                    ?: error("JPEG hasil Night Sight tidak bisa dibaca")
+                val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+                val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+                if (rotated !== source) source.recycle()
+                val out = ByteArrayOutputStream()
+                try {
+                    if (!rotated.compress(Bitmap.CompressFormat.JPEG, 95, out)) {
+                        error("Gagal mengodekan orientasi foto malam")
+                    }
+                    out.toByteArray()
+                } finally {
+                    rotated.recycle()
+                }
+            } else jpeg
+
+            val values = ContentValues().apply {
+                put(
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    "GWIX_NIGHT_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".jpg"
+                )
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/GwixR30")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val resolver = appContext.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("Tidak bisa membuat file foto malam")
+            try {
+                val stream = resolver.openOutputStream(uri) ?: error("Tidak bisa menulis foto malam")
+                stream.use { it.write(finalBytes) }
+            } catch (error: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw error
+            }
+            MediaStoreSaver.publish(appContext, uri)
+            ContextCompat.getMainExecutor(appContext).execute {
+                finishNight(done, true, null, uri)
+            }
+        } catch (error: Throwable) {
+            Log.e("GwixCamera", "Night JPEG save failed", error)
+            ContextCompat.getMainExecutor(appContext).execute {
+                finishNight(done, false, error.javaClass.simpleName + ": " + (error.message ?: "unknown"), null)
+            }
+        }
+    }
+
     private fun applyNightBoost(darkness: Float, targetEv: Float) {
         try {
             val info = controller.cameraInfo
@@ -440,27 +539,38 @@ class CameraController(context: Context) {
         total: Int,
         onProgress: (String) -> Unit,
         done: (Boolean, String?, android.net.Uri?) -> Unit,
-        hdr: NightProcessor.HdrSettings?
+        hdr: NightProcessor.HdrSettings?,
+        nightPlan: NightPlan? = null
     ) {
         val label = if (hdr != null) "HDR+" else "Night Sight"
         if (frames.size >= total) {
             clearNightBoost()
             onProgress("Memproses " + label + "…")
-            NightProcessor.process(appContext, frames, hdr) { uri, error ->
-                if (uri != null) finishNight(done, true, null, uri)
-                else finishNight(done, false, error ?: "unknown", null)
+            if (hdr == null && nightPlan != null) {
+                CameraXNightPipeline.processJpegs(frames.map { it.jpeg }, nightPlan) { jpeg, error ->
+                    if (jpeg == null) {
+                        finishNight(done, false, error ?: "Pemrosesan Night Sight gagal", null)
+                    } else {
+                        saveNightJpeg(jpeg, frames.first().rotation, done)
+                    }
+                }
+            } else {
+                NightProcessor.process(appContext, frames, hdr) { uri, error ->
+                    if (uri != null) finishNight(done, true, null, uri)
+                    else finishNight(done, false, error ?: "unknown", null)
+                }
             }
             return
         }
         grabFrame { frame, error ->
             if (frame == null) {
                 if (frames.isEmpty()) finishNight(done, false, error ?: "Frame tidak terbaca", null)
-                else collectNightFrames(frames, frames.size, onProgress, done, hdr) // pakai yang sudah ada
+                else collectNightFrames(frames, frames.size, onProgress, done, hdr, nightPlan) // pakai yang sudah ada
                 return@grabFrame
             }
             frames.add(frame)
             onProgress(label + " " + frames.size + "/" + total + " — tahan HP tetap diam")
-            collectNightFrames(frames, total, onProgress, done, hdr)
+            collectNightFrames(frames, total, onProgress, done, hdr, nightPlan)
         }
     }
 
