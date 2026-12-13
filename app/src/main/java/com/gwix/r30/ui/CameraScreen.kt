@@ -90,7 +90,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     }
 
     LaunchedEffect(camera, owner) {
-        camera.controller.bindToLifecycle(owner)
+        camera.bindToLifecycle(owner)
         camera.initializeExtensions { extensionsReady = it }
         delay(500)
         camera.applySavedCameraTuning()
