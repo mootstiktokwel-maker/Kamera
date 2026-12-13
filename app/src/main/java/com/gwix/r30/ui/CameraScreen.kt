@@ -39,6 +39,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     var mode by remember { mutableStateOf("camera") }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panel by remember { mutableStateOf(false) }
+    var showDeviceProfile by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
     var recording by remember { mutableStateOf(false) }
@@ -99,6 +100,10 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     }
 
     fun activateNightSight() {
+        if (camera.isFrontCamera) {
+            toast("Night Sight pemrosesan GWIX hanya tersedia untuk kamera belakang.")
+            return
+        }
         if (mode == "night") {
             camera.disableNightSight()
             mode = "camera"
@@ -151,7 +156,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     else -> "Foto Portrait tersimpan."
                 })
             }
-        } else if (mode == "camera" && config.hdr != "off" && !config.lightMode.equals("flash", true)) {
+        } else if (mode == "camera" && !camera.isFrontCamera && config.hdr != "off" && !config.lightMode.equals("flash", true)) {
             camera.captureHdr(config.hdr == "enhanced", { nightStatus = it }) { ok, error, _ ->
                 nightStatus = null
                 toast(if (ok) "Foto HDR+ disimpan" else "Gagal: " + (error ?: "unknown"))
@@ -186,7 +191,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     config,
                     flashAvailable,
                     ::updateConfig,
-                    { toast("Pengaturan lanjutan belum tersedia.") },
+                    { showDeviceProfile = true },
                     { sheet = true }
                 )
             }
@@ -286,4 +291,5 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         }
     }
     if (sheet) ConfigBottomSheet(configs, config, ::updateConfig, onImport, onDelete) { sheet = false }
+    if (showDeviceProfile) DeviceProfileDialog(onDismiss = { showDeviceProfile = false })
 }
