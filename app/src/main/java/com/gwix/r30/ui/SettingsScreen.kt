@@ -6,6 +6,13 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.graphics.ImageFormat
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -71,7 +78,15 @@ fun SettingsScreen(
             Text(page.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        when (page) {
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = {
+                (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { it / 18 }) togetherWith
+                    (fadeOut(tween(120)) + slideOutHorizontally(tween(120)) { -it / 18 })
+            },
+            label = "settings-page-transition"
+        ) { visiblePage ->
+        when (visiblePage) {
             SettingsPage.HOME -> SettingsHome(
                 openCamera = { page = SettingsPage.CAMERA },
                 openProcessing = { page = SettingsPage.PROCESSING },
@@ -99,6 +114,7 @@ fun SettingsScreen(
                 onShutterSoundChange = onShutterSoundChange
             )
             SettingsPage.ABOUT -> AboutContent()
+        }
         }
     }
 }
