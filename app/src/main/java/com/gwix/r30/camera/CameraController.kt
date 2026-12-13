@@ -101,7 +101,7 @@ class CameraController(context: Context) {
                 Log.w("GwixCamera", "Saved Camera ID unavailable; using default rear camera", it)
                 selectedCameraId = null
                 front = false
-                cameraPrefs.edit().remove("camera_id").apply()
+                cameraPrefs.edit().remove("camera_id").remove("camera_id_list").apply()
             }
         }
     }
@@ -176,6 +176,25 @@ class CameraController(context: Context) {
             manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == facing
         }
     }.getOrNull()
+
+    /** Manual Camera ID list in LMC-style comma-separated format. */
+    fun customCameraIds(): List<String> = cameraPrefs.getString("camera_id_list", null)
+        ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct().orEmpty()
+
+    /** Validate every ID, persist the list, and activate the first ID. */
+    fun setCustomCameraIdList(rawIds: String): Result<List<String>> = runCatching {
+        val ids = rawIds.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(ids.isNotEmpty()) { "Masukkan minimal satu Camera ID." }
+        val manager = appContext.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+        val available = manager.cameraIdList.toSet()
+        val invalidIds = ids.filterNot { available.contains(it) }
+        require(invalidIds.isEmpty()) {
+            "Camera ID ${invalidIds.joinToString(", ")} tidak tersedia. ID perangkat: ${manager.cameraIdList.joinToString(", ")}"
+        }
+        cameraPrefs.edit().putString("camera_id_list", ids.joinToString(",")).apply()
+        selectCameraId(ids.first()).getOrThrow()
+        ids
+    }
 
     fun selectCameraId(id: String): Result<Unit> = runCatching {
         val manager = appContext.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
@@ -839,19 +858,23 @@ class CameraController(context: Context) {
             recording = null
         }
         disableNightSight()
-        val targetFacing = if (front) CameraCharacteristics.LENS_FACING_BACK else CameraCharacteristics.LENS_FACING_FRONT
-        val nextId = runCatching {
-            val manager = appContext.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
-            manager.cameraIdList.firstOrNull { id ->
-                manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
-            }
-        }.getOrNull()
-        if (nextId != null) {
-            selectCameraId(nextId)
+        val customIds = customCameraIds().filter { availableCameraIds().contains(it) }
+        if (customIds.size > 1) {
+            val currentIndex = customIds.indexOf(activeCameraId()).let { if (it < 0) 0 else it }
+            selectCameraId(customIds[(currentIndex + 1) % customIds.size])
         } else {
-            selectedCameraId = null
-            front = !front
-            controller.cameraSelector = baseSelector()
+            val targetFacing = if (front) CameraCharacteristics.LENS_FACING_BACK else CameraCharacteristics.LENS_FACING_FRONT
+            val nextId = runCatching {
+                val manager = appContext.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                manager.cameraIdList.firstOrNull { id ->
+                    manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
+                }
+            }.getOrNull()
+            if (nextId != null) selectCameraId(nextId) else {
+                selectedCameraId = null
+                front = !front
+                controller.cameraSelector = baseSelector()
+            }
         }
         controller.imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
         runCatching { controller.enableTorch(false) }
