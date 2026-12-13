@@ -13,7 +13,6 @@ fun QuickSettingsPanel(
     c: CameraConfig,
     flash: Boolean,
     onChange: (CameraConfig) -> Unit,
-    onMore: () -> Unit,
     onConfig: () -> Unit
 ) {
     Surface(
@@ -45,9 +44,6 @@ fun QuickSettingsPanel(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             RowSetting("Config", c.name, listOf("Pilih")) { onConfig() }
-            Button(onClick = onMore, enabled = false, modifier = Modifier.align(androidx.compose.ui.Alignment.End)) {
-                Text("More settings · belum tersedia")
-            }
         }
     }
 }

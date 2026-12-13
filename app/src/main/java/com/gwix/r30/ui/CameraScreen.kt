@@ -39,6 +39,8 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     var mode by remember { mutableStateOf("camera") }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panel by remember { mutableStateOf(false) }
+    var showDeviceProfile by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
     var recording by remember { mutableStateOf(false) }
@@ -47,6 +49,19 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     var nightStatus by remember { mutableStateOf<String?>(null) }
     val owner = LocalLifecycleOwner.current
     val context = LocalContext.current
+    val cameraSelectionVersion = camera.cameraSelectionVersion
+    var hdrMode by remember {
+        mutableStateOf(
+            context.getSharedPreferences("gwix_camera_settings", 0)
+                .getString("hdr_mode", config.hdr) ?: config.hdr
+        )
+    }
+    var shutterSoundEnabled by remember {
+        mutableStateOf(
+            context.getSharedPreferences("gwix_camera_settings", 0)
+                .getBoolean("shutter_sound_enabled", true)
+        )
+    }
     val shutterSound = remember { ShutterSound(context) }
     DisposableEffect(shutterSound) { onDispose { shutterSound.release() } }
     var thumb by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -75,8 +90,10 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     }
 
     LaunchedEffect(camera, owner) {
-        camera.controller.bindToLifecycle(owner)
+        camera.bindToLifecycle(owner)
         camera.initializeExtensions { extensionsReady = it }
+        delay(500)
+        camera.applySavedCameraTuning()
         repeat(12) {
             if (camera.hasFlash()) {
                 flashAvailable = true
@@ -94,11 +111,25 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         camera.setRatio(config.ratio)
     }
 
+    LaunchedEffect(cameraSelectionVersion) {
+        zoom = 1f
+        flashAvailable = camera.hasFlash()
+        camera.applySavedCameraTuning()
+        if (camera.isFrontCamera && (mode == "night" || mode == "portrait")) {
+            camera.disableNightSight()
+            mode = "camera"
+        }
+    }
+
     LaunchedEffect(config.lightMode, mode) {
         camera.setLightMode(if (mode == "night" || mode == "portrait") "off" else config.lightMode)
     }
 
     fun activateNightSight() {
+        if (camera.isFrontCamera) {
+            toast("Night Sight pemrosesan GWIX hanya tersedia untuk kamera belakang.")
+            return
+        }
         if (mode == "night") {
             camera.disableNightSight()
             mode = "camera"
@@ -132,12 +163,16 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
     }
 
     fun updateConfig(updated: CameraConfig) {
+        hdrMode = updated.hdr
+        context.getSharedPreferences("gwix_camera_settings", 0).edit()
+            .putString("hdr_mode", updated.hdr)
+            .apply()
         onConfig(updated)
     }
 
     fun takePhoto() {
         // Suara jepretan hanya untuk foto (Camera/HDR+, Portrait, Night); tidak diulang saat burst masih berjalan. Video tanpa suara.
-        if (!camera.isBusy) shutterSound.play()
+        if (!camera.isBusy && shutterSoundEnabled) shutterSound.play()
         if (mode == "night") {
             camera.captureNight({ nightStatus = it }) { ok, error, _ ->
                 nightStatus = null
@@ -151,8 +186,8 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     else -> "Foto Portrait tersimpan."
                 })
             }
-        } else if (mode == "camera" && config.hdr != "off" && !config.lightMode.equals("flash", true)) {
-            camera.captureHdr(config.hdr == "enhanced", { nightStatus = it }) { ok, error, _ ->
+        } else if (mode == "camera" && !camera.isFrontCamera && hdrMode != "off" && !config.lightMode.equals("flash", true)) {
+            camera.captureHdr(hdrMode == "enhanced", { nightStatus = it }) { ok, error, _ ->
                 nightStatus = null
                 toast(if (ok) "Foto HDR+ disimpan" else "Gagal: " + (error ?: "unknown"))
             }
@@ -180,13 +215,13 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                 TopBarComponent(
                     night = mode == "night",
                     onNightToggle = ::activateNightSight,
-                    onSettings = { panel = !panel }
+                    onSettings = { showSettings = true },
+                    onQuickSettings = { panel = !panel }
                 )
                 if (panel) QuickSettingsPanel(
                     config,
                     flashAvailable,
                     ::updateConfig,
-                    { toast("Pengaturan lanjutan belum tersedia.") },
                     { sheet = true }
                 )
             }
@@ -249,6 +284,30 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                 } else countdown--
             }
         }
+        if (showSettings) {
+            SettingsScreen(
+                hdrMode = hdrMode,
+                camera = camera,
+                onHdrModeChange = { selected ->
+                    updateConfig(config.copy(hdr = selected))
+                },
+                onCompatibility = { showDeviceProfile = true },
+                onOpenConfigs = {
+                    showSettings = false
+                    sheet = true
+                },
+                shutterSoundEnabled = shutterSoundEnabled,
+                onShutterSoundChange = { enabled ->
+                    shutterSoundEnabled = enabled
+                    context.getSharedPreferences("gwix_camera_settings", 0).edit()
+                        .putBoolean("shutter_sound_enabled", enabled)
+                        .apply()
+                },
+                isRecording = recording,
+                onClose = { showSettings = false },
+                toast = toast
+            )
+        }
     }
     if (showViewer) {
         Dialog(
@@ -286,4 +345,5 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
         }
     }
     if (sheet) ConfigBottomSheet(configs, config, ::updateConfig, onImport, onDelete) { sheet = false }
+    if (showDeviceProfile) DeviceProfileDialog(onDismiss = { showDeviceProfile = false })
 }
