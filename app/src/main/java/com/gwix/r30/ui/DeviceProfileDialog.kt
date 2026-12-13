@@ -64,7 +64,8 @@ fun DeviceProfileDialog(onDismiss: () -> Unit) {
                     if (p != null) {
                         Text(p.deviceName, style = MaterialTheme.typography.titleMedium)
                         Text("Hardware level: ${p.hardwareLevel}")
-                        Text("Camera ID: ${p.cameraId}")
+                        Text("Camera IDs: ${p.availableCameraIds}")
+                        Text("Rear camera used for profile: ${p.cameraId}")
                         Text("Exposure: ${p.exposureRange}")
                         Text("ISO: ${p.isoRange}")
                         Text("RAW output sizes: ${p.rawOutputSizes}")
