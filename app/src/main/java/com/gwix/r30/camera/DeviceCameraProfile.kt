@@ -20,6 +20,7 @@ data class CameraCapabilityItem(
 data class DeviceCameraProfile(
     val deviceName: String,
     val cameraId: String,
+    val availableCameraIds: String,
     val hardwareLevel: String,
     val exposureRange: String,
     val isoRange: String,
@@ -180,6 +181,7 @@ object DeviceCameraProfileReader {
         return DeviceCameraProfile(
             deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
             cameraId = cameraId,
+            availableCameraIds = manager.cameraIdList.joinToString(","),
             hardwareLevel = hardwareLevel,
             exposureRange = exposure?.let { "${it.lower}–${it.upper} ns" } ?: "Unavailable",
             isoRange = sensitivity?.let { "${it.lower}–${it.upper}" } ?: "Unavailable",
