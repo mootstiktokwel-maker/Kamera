@@ -21,7 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.gwix.r30.camera.CameraCapabilitiesReader
+import com.gwix.r30.camera.DeviceCameraProfileReader
 import com.gwix.r30.camera.CapabilityStatus
 import com.gwix.r30.camera.DeviceCameraProfile
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +37,7 @@ fun DeviceProfileDialog(onDismiss: () -> Unit) {
     LaunchedEffect(Unit) {
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                CameraCapabilitiesReader.read(context)
+                DeviceCameraProfileReader.read(context)
             }
         }
         result.onSuccess { profile = it }.onFailure {
