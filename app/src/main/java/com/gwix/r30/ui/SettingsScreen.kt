@@ -19,7 +19,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gwix.r30.camera.CameraController
-import com.gwix.r30.model.CameraConfig
 import kotlin.math.roundToInt
 
 private enum class SettingsPage(val title: String) {
@@ -43,7 +42,6 @@ private data class ModeChoice(val value: Int, val label: String)
 
 @Composable
 fun SettingsScreen(
-    config: CameraConfig,
     hdrMode: String,
     camera: CameraController,
     onHdrModeChange: (String) -> Unit,
@@ -245,7 +243,7 @@ private fun CameraSettingsContent(
             }
         }
         Text(
-            "Daftar berisi Camera ID yang diekspos Android. Beberapa lensa fisik dapat dikelompokkan di bawah satu ID oleh HAL perangkat.",
+            "Daftar berisi Camera ID yang diekspos Android. Beberapa lensa fisik dapat dikelompokkan di bawah satu ID oleh HAL perangkat. Informasi RAW di sini menunjukkan dukungan dan ukuran yang dilaporkan; pengambilan DNG belum diaktifkan melalui halaman ini.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
