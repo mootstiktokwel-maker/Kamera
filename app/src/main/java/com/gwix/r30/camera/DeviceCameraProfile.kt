@@ -172,7 +172,7 @@ object DeviceCameraProfileReader {
                 if (sceneModes == null || sceneModes.isEmpty() ||
                     sceneModes.contentEquals(intArrayOf(CameraMetadata.CONTROL_SCENE_MODE_DISABLED)))
                     CapabilityStatus.UNSUPPORTED else CapabilityStatus.PARTIAL,
-                if (sceneModes.isNullOrEmpty()) "Scene modes are not reported."
+                if (sceneModes == null || sceneModes.isEmpty()) "Scene modes are not reported."
                 else "Reported scene mode IDs: " + sceneModes.joinToString()
             )
         )
