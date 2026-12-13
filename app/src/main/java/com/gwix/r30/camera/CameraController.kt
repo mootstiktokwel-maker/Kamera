@@ -698,6 +698,11 @@ class CameraController(context: Context) {
     private fun clearNightBoost() {
         setLongExposure(false)
         resetExposureCompensation()
+        // Camera2CameraControl.clearCaptureRequestOptions() also clears image-tuning overrides.
+        // Restore the user's saved rear-camera settings after the Night Sight burst has ended.
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            applySavedCameraTuning()
+        }, 180)
     }
 
     private fun finishNight(done: (Boolean, String?, android.net.Uri?) -> Unit, ok: Boolean, error: String?, uri: android.net.Uri?) {
@@ -784,8 +789,14 @@ class CameraController(context: Context) {
 
     private fun resetExposureCompensation() {
         runCatching {
-            controller.cameraControl?.setExposureCompensationIndex(0)
-        }.onFailure { Log.w("GwixCamera", "Could not reset exposure compensation", it) }
+            val control = controller.cameraControl ?: return@runCatching
+            val state = controller.cameraInfo?.exposureState
+            val requested = if (front) 0 else cameraPrefs.getInt("exposure_index", 0)
+            val restored = state?.let {
+                requested.coerceIn(it.exposureCompensationRange.lower, it.exposureCompensationRange.upper)
+            } ?: requested
+            control.setExposureCompensationIndex(restored)
+        }.onFailure { Log.w("GwixCamera", "Could not restore exposure compensation", it) }
     }
 
     fun enablePortraitMode(): Boolean {
