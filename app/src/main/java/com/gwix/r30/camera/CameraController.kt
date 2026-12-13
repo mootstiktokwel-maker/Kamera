@@ -549,7 +549,9 @@ class CameraController(context: Context) {
             if (hdr == null && nightPlan != null) {
                 CameraXNightPipeline.processJpegs(frames.map { it.jpeg }, nightPlan) { jpeg, error ->
                     if (jpeg == null) {
-                        finishNight(done, false, error ?: "Pemrosesan Night Sight gagal", null)
+                        ContextCompat.getMainExecutor(appContext).execute {
+                            finishNight(done, false, error ?: "Pemrosesan Night Sight gagal", null)
+                        }
                     } else {
                         saveNightJpeg(jpeg, frames.first().rotation, done)
                     }
