@@ -305,6 +305,7 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                         .putBoolean("shutter_sound_enabled", enabled)
                         .apply()
                 },
+                isRecording = recording,
                 onClose = { showSettings = false },
                 toast = toast
             )
