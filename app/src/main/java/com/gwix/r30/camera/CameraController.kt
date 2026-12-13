@@ -182,9 +182,8 @@ class CameraController(context: Context) {
         require(manager.cameraIdList.contains(id)) { "Camera ID $id tidak tersedia." }
         val characteristics = manager.getCameraCharacteristics(id)
         val facing = characteristics.get(CameraCharacteristics.LENS_FACING)
-        require(facing == CameraCharacteristics.LENS_FACING_BACK || facing == CameraCharacteristics.LENS_FACING_FRONT) {
-            "Arah kamera untuk ID $id tidak dikenali."
-        }
+        // Camera ID manual boleh memakai ID sistem apa pun yang tersedia.
+        // ID yang bukan front diperlakukan sebagai kamera non-selfie untuk UI/tuning.
         val nextFront = facing == CameraCharacteristics.LENS_FACING_FRONT
         val nextSelector = selectorForCameraId(id)
         controller.cameraSelector = nextSelector
