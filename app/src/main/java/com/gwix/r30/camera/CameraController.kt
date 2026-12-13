@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.util.Consumer
+import androidx.lifecycle.LifecycleOwner
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -66,7 +67,18 @@ class CameraController(context: Context) {
     }
 
     private var front = false
+    private var boundLifecycleOwner: LifecycleOwner? = null
     val isFrontCamera: Boolean get() = front
+
+    /** Bind ulang controller agar perubahan CameraSelector benar-benar diterapkan ke preview dan capture. */
+    fun bindToLifecycle(owner: LifecycleOwner) {
+        if (boundLifecycleOwner != null) {
+            runCatching { controller.unbind() }
+                .onFailure { Log.w("GwixCamera", "Unable to unbind previous camera", it) }
+        }
+        boundLifecycleOwner = owner
+        controller.bindToLifecycle(owner)
+    }
     private val appContext = context.applicationContext
     private val cameraPrefs = appContext.getSharedPreferences("gwix_camera_settings", Context.MODE_PRIVATE)
     var cameraSelectionVersion by mutableIntStateOf(0)
@@ -176,6 +188,12 @@ class CameraController(context: Context) {
         val nextFront = facing == CameraCharacteristics.LENS_FACING_FRONT
         val nextSelector = selectorForCameraId(id)
         controller.cameraSelector = nextSelector
+        // CameraSelector pada LifecycleCameraController perlu di-bind ulang agar ID baru
+        // dipakai oleh preview, ImageCapture, dan VideoCapture, bukan hanya status UI.
+        boundLifecycleOwner?.let { owner ->
+            controller.unbind()
+            controller.bindToLifecycle(owner)
+        }
         selectedCameraId = id
         front = nextFront
         cameraSelectionVersion++
@@ -191,6 +209,10 @@ class CameraController(context: Context) {
 
     fun resetCameraSelection() {
         controller.cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+        boundLifecycleOwner?.let { owner ->
+            controller.unbind()
+            controller.bindToLifecycle(owner)
+        }
         selectedCameraId = null
         front = false
         cameraSelectionVersion++
