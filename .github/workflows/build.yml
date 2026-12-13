@@ -1,6 +1,8 @@
 name: Build Gwix R30 APK
 on:
   push:
+    branches: [main, night-tone]
+  pull_request:
     branches: [main]
   workflow_dispatch:
 jobs:
