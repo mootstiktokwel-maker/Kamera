@@ -51,6 +51,7 @@ fun SettingsScreen(
     onOpenConfigs: () -> Unit,
     shutterSoundEnabled: Boolean,
     onShutterSoundChange: (Boolean) -> Unit,
+    isRecording: Boolean,
     onClose: () -> Unit,
     toast: (String) -> Unit
 ) {
@@ -83,6 +84,7 @@ fun SettingsScreen(
             )
             SettingsPage.CAMERA -> CameraSettingsContent(
                 camera = camera,
+                isRecording = isRecording,
                 onChanged = { cameraRefresh++ },
                 toast = toast
             )
@@ -91,6 +93,7 @@ fun SettingsScreen(
                 hdrMode = hdrMode,
                 onHdrModeChange = onHdrModeChange,
                 refreshKey = cameraRefresh,
+                isRecording = isRecording,
                 toast = toast
             )
             SettingsPage.GENERAL -> GeneralSettingsContent(
@@ -189,6 +192,7 @@ private fun readCameraChoices(context: Context): List<CameraChoice> {
 @Composable
 private fun CameraSettingsContent(
     camera: CameraController,
+    isRecording: Boolean,
     onChanged: () -> Unit,
     toast: (String) -> Unit
 ) {
@@ -200,18 +204,22 @@ private fun CameraSettingsContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Pilih Camera ID yang ingin digunakan GWIX.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (isRecording) {
+            Text("Hentikan rekaman sebelum mengganti Camera ID agar sesi video tidak terputus.", color = MaterialTheme.colorScheme.tertiary)
+        }
         OutlinedButton(
             onClick = {
                 camera.resetCameraSelection()
                 onChanged()
                 toast("Pilihan kamera dikembalikan ke otomatis.")
             },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isRecording
         ) { Text("Gunakan kamera otomatis (belakang)") }
         choices.forEach { choice ->
             val selected = choice.id == activeId
             Card(
-                modifier = Modifier.fillMaxWidth().clickable {
+                modifier = Modifier.fillMaxWidth().clickable(enabled = !isRecording) {
                     camera.selectCameraId(choice.id)
                         .onSuccess {
                             onChanged()
@@ -290,6 +298,7 @@ private fun ProcessingSettingsContent(
     hdrMode: String,
     onHdrModeChange: (String) -> Unit,
     refreshKey: Int,
+    isRecording: Boolean,
     toast: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -329,8 +338,8 @@ private fun ProcessingSettingsContent(
         })
     }
 
-    LaunchedEffect(cameraId, noiseMode, edgeMode, awbMode) {
-        if (!camera.isFrontCamera) {
+    LaunchedEffect(cameraId, noiseMode, edgeMode, awbMode, isRecording) {
+        if (!camera.isFrontCamera && !isRecording) {
             camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)
         }
     }
@@ -340,6 +349,9 @@ private fun ProcessingSettingsContent(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("Pengaturan mengikuti kemampuan Camera2 pada kamera aktif.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (isRecording) {
+            Text("Hentikan rekaman sebelum mengubah kontrol pemrosesan foto.", color = MaterialTheme.colorScheme.tertiary)
+        }
         if (camera.isFrontCamera) {
             Text(
                 "Processing & Tuning foto belakang tidak diterapkan ke kamera depan. Pilih kamera belakang untuk mengubah kontrol ini.",
@@ -356,14 +368,14 @@ private fun ProcessingSettingsContent(
                         onHdrModeChange(value)
                         toast("HDR: $label")
                     },
-                    enabled = !camera.isFrontCamera,
+                    enabled = !camera.isFrontCamera && !isRecording,
                     label = { Text(label) }
                 )
             }
         }
 
         SettingsGroupTitle("EXPOSURE COMPENSATION")
-        if (exposureRange != null && exposureRange.lower < exposureRange.upper && !camera.isFrontCamera) {
+        if (exposureRange != null && exposureRange.lower < exposureRange.upper && !camera.isFrontCamera && !isRecording) {
             Text("Index: ${exposureIndex.roundToInt()}  •  Rentang perangkat: ${exposureRange.lower} sampai ${exposureRange.upper}")
             Slider(
                 value = exposureIndex,
@@ -381,7 +393,7 @@ private fun ProcessingSettingsContent(
 
         SettingsGroupTitle("NOISE REDUCTION")
         if (modes.first.isNotEmpty() && !camera.isFrontCamera) {
-            ModePicker("Noise reduction", noiseMode, modes.first) {
+            ModePicker("Noise reduction", noiseMode, modes.first, enabled = !isRecording) {
                 noiseMode = it
                 toast(
                     if (camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)) "Noise reduction diterapkan."
@@ -392,7 +404,7 @@ private fun ProcessingSettingsContent(
 
         SettingsGroupTitle("EDGE ENHANCEMENT / DETAIL")
         if (modes.second.isNotEmpty() && !camera.isFrontCamera) {
-            ModePicker("Detail enhancement", edgeMode, modes.second) {
+            ModePicker("Detail enhancement", edgeMode, modes.second, enabled = !isRecording) {
                 edgeMode = it
                 toast(
                     if (camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)) "Edge enhancement diterapkan."
@@ -403,7 +415,7 @@ private fun ProcessingSettingsContent(
 
         SettingsGroupTitle("AUTO WHITE BALANCE")
         if (modes.third.isNotEmpty() && !camera.isFrontCamera) {
-            ModePicker("White balance", awbMode, modes.third) {
+            ModePicker("White balance", awbMode, modes.third, enabled = !isRecording) {
                 awbMode = it
                 toast(
                     if (camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)) "White balance diterapkan."
@@ -430,6 +442,7 @@ private fun ModePicker(
     title: String,
     selected: Int,
     options: List<ModeChoice>,
+    enabled: Boolean = true,
     onSelect: (Int) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -437,7 +450,7 @@ private fun ModePicker(
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, fontWeight = FontWeight.Medium)
         Box {
-            OutlinedButton(onClick = { expanded = true }) { Text(current) }
+            OutlinedButton(onClick = { expanded = true }, enabled = enabled) { Text(current) }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 options.forEach { option ->
                     DropdownMenuItem(
