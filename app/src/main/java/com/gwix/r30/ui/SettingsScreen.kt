@@ -193,7 +193,7 @@ private fun CameraSettingsContent(
     toast: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val choices = remember { readCameraChoices(context) }
+    val choices = remember { readCameraChoices(context).filter { it.facing == "BACK" || it.facing == "FRONT" } }
     val activeId = camera.activeCameraId()
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -305,8 +305,12 @@ private fun ProcessingSettingsContent(
             (exposureRange?.upper ?: 0).toFloat()
         ))
     }
-    val defaultNoise = modes.first.firstOrNull()?.value ?: CameraMetadata.NOISE_REDUCTION_MODE_FAST
-    val defaultEdge = modes.second.firstOrNull()?.value ?: CameraMetadata.EDGE_MODE_FAST
+    val defaultNoise = modes.first.firstOrNull { it.value == CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY }?.value
+        ?: modes.first.firstOrNull { it.value == CameraMetadata.NOISE_REDUCTION_MODE_FAST }?.value
+        ?: modes.first.firstOrNull()?.value ?: CameraMetadata.NOISE_REDUCTION_MODE_FAST
+    val defaultEdge = modes.second.firstOrNull { it.value == CameraMetadata.EDGE_MODE_HIGH_QUALITY }?.value
+        ?: modes.second.firstOrNull { it.value == CameraMetadata.EDGE_MODE_FAST }?.value
+        ?: modes.second.firstOrNull()?.value ?: CameraMetadata.EDGE_MODE_FAST
     val defaultAwb = modes.third.firstOrNull { it.value == CameraMetadata.CONTROL_AWB_MODE_AUTO }?.value
         ?: modes.third.firstOrNull()?.value ?: CameraMetadata.CONTROL_AWB_MODE_AUTO
     var noiseMode by remember(cameraId, refreshKey) {
@@ -326,7 +330,7 @@ private fun ProcessingSettingsContent(
     }
 
     LaunchedEffect(cameraId, noiseMode, edgeMode, awbMode) {
-        if (!camera.isFrontCamera && modes.first.isNotEmpty() && modes.second.isNotEmpty() && modes.third.isNotEmpty()) {
+        if (!camera.isFrontCamera) {
             camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)
         }
     }
@@ -379,8 +383,10 @@ private fun ProcessingSettingsContent(
         if (modes.first.isNotEmpty() && !camera.isFrontCamera) {
             ModePicker("Noise reduction", noiseMode, modes.first) {
                 noiseMode = it
-                camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)
-                toast("Noise reduction diterapkan.")
+                toast(
+                    if (camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)) "Noise reduction diterapkan."
+                    else "Kamera tidak menerima pengaturan noise reduction ini."
+                )
             }
         } else Text("Mode noise reduction tidak dilaporkan oleh kamera aktif.")
 
@@ -388,8 +394,10 @@ private fun ProcessingSettingsContent(
         if (modes.second.isNotEmpty() && !camera.isFrontCamera) {
             ModePicker("Detail enhancement", edgeMode, modes.second) {
                 edgeMode = it
-                camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)
-                toast("Edge enhancement diterapkan.")
+                toast(
+                    if (camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)) "Edge enhancement diterapkan."
+                    else "Kamera tidak menerima pengaturan detail ini."
+                )
             }
         } else Text("Mode edge enhancement tidak dilaporkan oleh kamera aktif.")
 
@@ -397,8 +405,10 @@ private fun ProcessingSettingsContent(
         if (modes.third.isNotEmpty() && !camera.isFrontCamera) {
             ModePicker("White balance", awbMode, modes.third) {
                 awbMode = it
-                camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)
-                toast("White balance diterapkan.")
+                toast(
+                    if (camera.applyProcessingTuning(noiseMode, edgeMode, awbMode)) "White balance diterapkan."
+                    else "Kamera tidak menerima mode white balance ini."
+                )
             }
         } else Text("Mode white balance tidak dilaporkan oleh kamera aktif.")
 
