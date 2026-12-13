@@ -222,7 +222,6 @@ fun CameraScreen(config: CameraConfig, configs: List<CameraConfig>, camera: Came
                     config,
                     flashAvailable,
                     ::updateConfig,
-                    { showDeviceProfile = true },
                     { sheet = true }
                 )
             }
